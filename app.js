@@ -1,9 +1,17 @@
 /* ═══════════════════════════════════════════════════════
-   VILE · SECRET MESSENGER — APPLICATION
+   MY CALENDAR & VILE SECRET MESSENGER — APPLICATION
    ═══════════════════════════════════════════════════════ */
 
 // ──────────────────────────────────────────────
-//  🔥 FIREBASE CONFIG — Replace with YOUR keys
+//  SECRET TRIGGER & PIN CONFIG
+// ──────────────────────────────────────────────
+const SECRET_YEAR  = 2026;
+const SECRET_MONTH = 10;    // 0-indexed: 10 = November
+const SECRET_DAY   = 18;    // 18 Nov 2026
+const ACCESS_PIN   = "012424"; // 6-digit PIN
+
+// ──────────────────────────────────────────────
+//  FIREBASE CONFIG
 // ──────────────────────────────────────────────
 const firebaseConfig = {
   apiKey:            "AIzaSyCy_Q796zbmnd3LWVNJv3wWCqNcKHnW5FE",
@@ -22,62 +30,283 @@ const db   = firebase.firestore();
 // ──────────────────────────────────────────────
 //  STATE
 // ──────────────────────────────────────────────
-let currentUser     = null;   // { uid, username, displayName }
+let currentUser     = null;
 let currentChatId   = null;
-let currentPartner  = null;   // { uid, username, displayName }
+let currentPartner  = null;
+let currentChatData = null;
 let chatUnsubscribe = null;
+let partnerUnsub    = null;
+let chatMetaUnsub   = null;
 let typingTimeout   = null;
-let pendingImage    = null;   // { dataUrl, blob }
+let pendingImage    = null;
+let groupDraftMembers = [];
 
-// ──────────────────────────────────────────────
-//  DOM REFS
-// ──────────────────────────────────────────────
+let calYear  = 2026;
+let calMonth = 10; // November 2026
+let enteredPin = "";
+
 const $  = s => document.querySelector(s);
 const $$ = s => document.querySelectorAll(s);
 
-const authScreen      = $('#authScreen');
-const chatScreen      = $('#chatScreen');
-const loginForm       = $('#loginForm');
-const signupForm      = $('#signupForm');
-const authError       = $('#authError');
-const chatList        = $('#chatList');
-const onlineUsers     = $('#onlineUsers');
-const messagesDiv     = $('#messages');
-const messagesCont    = $('#messagesContainer');
-const messageInput    = $('#messageInput');
-const sendBtn         = $('#sendBtn');
-const emptyState      = $('#emptyState');
-const activeChat      = $('#activeChat');
-const chatPartnerName = $('#chatPartnerName');
-const chatPartnerStatus = $('#chatPartnerStatus');
-const chatAvatar      = $('#chatAvatar');
-const imageInput      = $('#imageInput');
-const imagePreview    = $('#imagePreview');
-const previewImg      = $('#previewImg');
-const lightbox        = $('#lightbox');
-const lightboxImg     = $('#lightboxImg');
-const newChatModal    = $('#newChatModal');
-const searchResult    = $('#searchResult');
-const myAvatar        = $('#myAvatar');
-const myDisplayName   = $('#myDisplayName');
+// Layers
+const calendarApp  = $('#calendarApp');
+const pinGate      = $('#pinGate');
+const messengerApp = $('#messengerApp');
 
-// ──────────────────────────────────────────────
-//  PARTICLES BACKGROUND
-// ──────────────────────────────────────────────
-(function initParticles() {
-  const canvas = $('#particles');
+function showLayer(layer) {
+  [calendarApp, pinGate, messengerApp].forEach(l => l.classList.remove('active'));
+  layer.classList.add('active');
+}
+
+// ══════════════════════════════════════════════
+//  LAYER 1: CALENDAR DISGUISE
+// ══════════════════════════════════════════════
+const MONTHS = [
+  'January','February','March','April','May','June',
+  'July','August','September','October','November','December'
+];
+
+// Plausible fake calendar events
+const FAKE_EVENTS = {
+  '2026-10-3':  [{ title: 'Sprint Planning', color: '#4285f4' }],
+  '2026-10-8':  [{ title: 'Gym', color: '#34a853' }],
+  '2026-10-12': [{ title: '1:1 Sync', color: '#8e24aa' }],
+  '2026-10-23': [{ title: 'Team Standup', color: '#4285f4' }],
+  '2026-10-24': [{ title: 'Dentist', color: '#34a853' }],
+  '2026-10-27': [{ title: 'Deadline', color: '#ea4335' }],
+  '2026-10-28': [{ title: 'Dinner w/ Alex', color: '#fbbc04' }]
+};
+
+let selectedCalDate = null;
+
+function openFakeEventModal(year, month, day) {
+  selectedCalDate = { year, month, day };
+  $('#fakeEventDate').textContent = `${MONTHS[month]} ${day}, ${year}`;
+  $$('#fakeEventModal .fake-input').forEach(inp => inp.value = '');
+  $('#fakeEventModal').classList.remove('hidden');
+}
+
+function renderCalendar() {
+  $('#calMonthYear').textContent = `${MONTHS[calMonth]} ${calYear}`;
+  $('#miniMonthLabel').textContent = `${MONTHS[calMonth]} ${calYear}`;
+
+  const grid = $('#calGrid');
+  grid.innerHTML = '';
+
+  const firstDay = new Date(calYear, calMonth, 1).getDay();
+  const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
+  const prevDays = new Date(calYear, calMonth, 0).getDate();
+
+  const today = new Date();
+  const totalCells = Math.ceil((firstDay + daysInMonth) / 7) * 7;
+
+  for (let i = 0; i < totalCells; i++) {
+    const cell = document.createElement('div');
+    cell.className = 'cal-cell';
+
+    let dayNum, cellMonth = calMonth, cellYear = calYear;
+    if (i < firstDay) {
+      dayNum = prevDays - firstDay + 1 + i;
+      cellMonth = calMonth - 1;
+      if (cellMonth < 0) { cellMonth = 11; cellYear--; }
+      cell.classList.add('other-month');
+    } else if (i >= firstDay + daysInMonth) {
+      dayNum = i - firstDay - daysInMonth + 1;
+      cellMonth = calMonth + 1;
+      if (cellMonth > 11) { cellMonth = 0; cellYear++; }
+      cell.classList.add('other-month');
+    } else {
+      dayNum = i - firstDay + 1;
+    }
+
+    if (cellYear === today.getFullYear() && cellMonth === today.getMonth() && dayNum === today.getDate()) {
+      cell.classList.add('today');
+    }
+
+    const numEl = document.createElement('div');
+    numEl.className = 'cal-day-num';
+    numEl.textContent = dayNum;
+    cell.appendChild(numEl);
+
+    const key = `${cellYear}-${cellMonth}-${dayNum}`;
+    if (FAKE_EVENTS[key]) {
+      FAKE_EVENTS[key].forEach(ev => {
+        const pill = document.createElement('div');
+        pill.className = 'cal-event-pill';
+        pill.style.background = ev.color;
+        pill.textContent = ev.title;
+        cell.appendChild(pill);
+      });
+    }
+
+    // Click handler: always opens normal New Event modal
+    cell.addEventListener('click', () => {
+      openFakeEventModal(cellYear, cellMonth, dayNum);
+    });
+
+    grid.appendChild(cell);
+  }
+
+  renderMiniCalendar();
+}
+
+function renderMiniCalendar() {
+  const mini = $('#miniGrid');
+  mini.innerHTML = '';
+  ['S','M','T','W','T','F','S'].forEach(w => {
+    const el = document.createElement('div');
+    el.className = 'mini-weekday';
+    el.textContent = w;
+    mini.appendChild(el);
+  });
+
+  const firstDay = new Date(calYear, calMonth, 1).getDay();
+  const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
+  const prevDays = new Date(calYear, calMonth, 0).getDate();
+  const today = new Date();
+
+  for (let i = 0; i < firstDay; i++) {
+    const el = document.createElement('div');
+    el.className = 'mini-day other-month';
+    el.textContent = prevDays - firstDay + 1 + i;
+    mini.appendChild(el);
+  }
+  for (let d = 1; d <= daysInMonth; d++) {
+    const el = document.createElement('div');
+    el.className = 'mini-day';
+    if (calYear === today.getFullYear() && calMonth === today.getMonth() && d === today.getDate()) {
+      el.classList.add('today');
+    }
+    el.textContent = d;
+    el.addEventListener('click', () => {
+      openFakeEventModal(calYear, calMonth, d);
+    });
+    mini.appendChild(el);
+  }
+}
+
+$('#prevMonth').addEventListener('click', () => { calMonth--; if (calMonth < 0) { calMonth = 11; calYear--; } renderCalendar(); });
+$('#nextMonth').addEventListener('click', () => { calMonth++; if (calMonth > 11) { calMonth = 0; calYear++; } renderCalendar(); });
+$('#miniPrev').addEventListener('click', () => $('#prevMonth').click());
+$('#miniNext').addEventListener('click', () => $('#nextMonth').click());
+$('#todayBtn').addEventListener('click', () => {
+  const now = new Date();
+  calYear = now.getFullYear();
+  calMonth = now.getMonth();
+  renderCalendar();
+});
+$('#calMenuBtn').addEventListener('click', () => $('#calSidebar').classList.toggle('collapsed'));
+$('#calFab').addEventListener('click', () => {
+  const now = new Date();
+  openFakeEventModal(now.getFullYear(), now.getMonth(), now.getDate());
+});
+$('#closeFakeModal').addEventListener('click', () => $('#fakeEventModal').classList.add('hidden'));
+$('#fakeSaveBtn').addEventListener('click', () => {
+  $('#fakeEventModal').classList.add('hidden');
+  if (
+    selectedCalDate &&
+    selectedCalDate.year === SECRET_YEAR &&
+    selectedCalDate.month === SECRET_MONTH &&
+    selectedCalDate.day === SECRET_DAY
+  ) {
+    openPinGate();
+  } else {
+    showToast('Event saved to calendar', 'info');
+  }
+});
+
+// Start on mobile with sidebar collapsed
+if (window.innerWidth <= 768) $('#calSidebar').classList.add('collapsed');
+renderCalendar();
+
+// ══════════════════════════════════════════════
+//  LAYER 2: SECRET PIN GATE
+// ══════════════════════════════════════════════
+function openPinGate() {
+  enteredPin = "";
+  updatePinDots();
+  $('#pinError').textContent = '';
+  showLayer(pinGate);
+}
+
+function updatePinDots() {
+  const dots = $$('#pinDots span');
+  dots.forEach((dot, idx) => {
+    dot.classList.toggle('filled', idx < enteredPin.length);
+  });
+}
+
+function verifyPin() {
+  if (enteredPin === ACCESS_PIN) {
+    enteredPin = "";
+    showLayer(messengerApp);
+  } else {
+    $('#pinError').textContent = 'Incorrect PIN';
+    $('#pinDots').classList.add('shake');
+    setTimeout(() => {
+      $('#pinDots').classList.remove('shake');
+      enteredPin = "";
+      updatePinDots();
+    }, 450);
+  }
+}
+
+$$('#pinPad button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const val = btn.dataset.num;
+    $('#pinError').textContent = '';
+    if (val === 'clear') {
+      enteredPin = enteredPin.slice(0, -1);
+      updatePinDots();
+    } else if (val === 'enter') {
+      verifyPin();
+    } else if (enteredPin.length < 6) {
+      enteredPin += val;
+      updatePinDots();
+      if (enteredPin.length === 6) {
+        setTimeout(verifyPin, 150);
+      }
+    }
+  });
+});
+
+// Keyboard support for PIN
+document.addEventListener('keydown', e => {
+  if (!pinGate.classList.contains('active')) return;
+  if (/^[0-9]$/.test(e.key) && enteredPin.length < 6) {
+    enteredPin += e.key;
+    updatePinDots();
+    if (enteredPin.length === 6) setTimeout(verifyPin, 150);
+  } else if (e.key === 'Backspace') {
+    enteredPin = enteredPin.slice(0, -1);
+    updatePinDots();
+  } else if (e.key === 'Enter') {
+    verifyPin();
+  } else if (e.key === 'Escape') {
+    showLayer(calendarApp);
+  }
+});
+
+$('#pinBackBtn').addEventListener('click', () => showLayer(calendarApp));
+$('#exitMessenger').addEventListener('click', () => showLayer(calendarApp));
+
+// ══════════════════════════════════════════════
+//  PARTICLES (PIN & MESSENGER)
+// ══════════════════════════════════════════════
+function startParticles(canvasId) {
+  const canvas = $(canvasId);
+  if (!canvas) return;
   const ctx = canvas.getContext('2d');
   let particles = [];
-  const COUNT = 60;
 
   function resize() {
-    canvas.width  = window.innerWidth;
+    canvas.width = window.innerWidth;
     canvas.height = window.innerHeight;
   }
   resize();
   window.addEventListener('resize', resize);
 
-  for (let i = 0; i < COUNT; i++) {
+  for (let i = 0; i < 50; i++) {
     particles.push({
       x: Math.random() * canvas.width,
       y: Math.random() * canvas.height,
@@ -92,42 +321,50 @@ const myDisplayName   = $('#myDisplayName');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     particles.forEach(p => {
       p.x += p.vx; p.y += p.vy;
-      if (p.x < 0) p.x = canvas.width;
-      if (p.x > canvas.width) p.x = 0;
-      if (p.y < 0) p.y = canvas.height;
-      if (p.y > canvas.height) p.y = 0;
-
+      if (p.x < 0) p.x = canvas.width; if (p.x > canvas.width) p.x = 0;
+      if (p.y < 0) p.y = canvas.height; if (p.y > canvas.height) p.y = 0;
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
       ctx.fillStyle = `rgba(124, 58, 237, ${p.a})`;
       ctx.fill();
     });
-
-    // Lines between close particles
-    for (let i = 0; i < particles.length; i++) {
-      for (let j = i + 1; j < particles.length; j++) {
-        const dx = particles[i].x - particles[j].x;
-        const dy = particles[i].y - particles[j].y;
-        const dist = Math.sqrt(dx*dx + dy*dy);
-        if (dist < 120) {
-          ctx.beginPath();
-          ctx.moveTo(particles[i].x, particles[i].y);
-          ctx.lineTo(particles[j].x, particles[j].y);
-          ctx.strokeStyle = `rgba(124, 58, 237, ${0.08 * (1 - dist/120)})`;
-          ctx.lineWidth = 0.5;
-          ctx.stroke();
-        }
-      }
-    }
     requestAnimationFrame(draw);
   }
   draw();
-})();
+}
+startParticles('#pinParticles');
+startParticles('#msgParticles');
 
+// ══════════════════════════════════════════════
+//  LAYER 3: SECRET MESSENGER (VILE)
 // ──────────────────────────────────────────────
-//  UTILITY HELPERS
-// ──────────────────────────────────────────────
-function showToast(msg, type='info') {
+const authScreen        = $('#authScreen');
+const chatScreen        = $('#chatScreen');
+const loginForm         = $('#loginForm');
+const signupForm        = $('#signupForm');
+const authError         = $('#authError');
+const chatList          = $('#chatList');
+const onlineUsers       = $('#onlineUsers');
+const messagesDiv       = $('#messages');
+const messagesCont      = $('#messagesContainer');
+const messageInput      = $('#messageInput');
+const sendBtn           = $('#sendBtn');
+const emptyState        = $('#emptyState');
+const activeChat        = $('#activeChat');
+const chatPartnerName   = $('#chatPartnerName');
+const chatPartnerStatus = $('#chatPartnerStatus');
+const chatAvatar        = $('#chatAvatar');
+const imageInput        = $('#imageInput');
+const imagePreview      = $('#imagePreview');
+const previewImg        = $('#previewImg');
+const lightbox          = $('#lightbox');
+const lightboxImg       = $('#lightboxImg');
+const newChatModal      = $('#newChatModal');
+const searchResult      = $('#searchResult');
+const myAvatar          = $('#myAvatar');
+const myDisplayName     = $('#myDisplayName');
+
+function showToast(msg, type = 'info') {
   const icons = { success: 'fa-circle-check', error: 'fa-circle-xmark', info: 'fa-circle-info' };
   const toast = document.createElement('div');
   toast.className = `toast ${type}`;
@@ -160,15 +397,13 @@ function getChatId(uid1, uid2) {
   return [uid1, uid2].sort().join('_');
 }
 
-function switchScreen(show) {
+function switchMsgScreen(show) {
   authScreen.classList.remove('active');
   chatScreen.classList.remove('active');
   show.classList.add('active');
 }
 
-// ──────────────────────────────────────────────
-//  AUTH: SIGNUP & LOGIN
-// ──────────────────────────────────────────────
+// Auth toggles
 $('#showSignup').addEventListener('click', e => {
   e.preventDefault();
   loginForm.classList.remove('active');
@@ -183,7 +418,6 @@ $('#showLogin').addEventListener('click', e => {
   authError.textContent = '';
 });
 
-// Toggle password visibility
 $$('.toggle-pass').forEach(btn => {
   btn.addEventListener('click', () => {
     const input = btn.parentElement.querySelector('input');
@@ -206,10 +440,7 @@ signupForm.addEventListener('submit', async e => {
   const password    = $('#signupPassword').value;
   const confirm     = $('#signupConfirm').value;
 
-  if (password !== confirm) {
-    authError.textContent = 'Passwords do not match';
-    return;
-  }
+  if (password !== confirm) { authError.textContent = 'Passwords do not match'; return; }
   if (!/^[a-z0-9_]{3,20}$/.test(username)) {
     authError.textContent = 'Username: 3-20 chars, letters/numbers/underscore only';
     return;
@@ -220,7 +451,6 @@ signupForm.addEventListener('submit', async e => {
   btn.innerHTML = '<span class="spinner"></span>';
 
   try {
-    // Check if username is taken
     const snap = await db.collection('usernames').doc(username).get();
     if (snap.exists) {
       authError.textContent = 'Username already taken';
@@ -229,22 +459,16 @@ signupForm.addEventListener('submit', async e => {
       return;
     }
 
-    // Create Firebase Auth user (email = username@vile.secret)
     const fakeEmail = `${username}@vile.secret`;
     const cred = await auth.createUserWithEmailAndPassword(fakeEmail, password);
 
-    // Save user profile
     const batch = db.batch();
     batch.set(db.collection('users').doc(cred.user.uid), {
-      uid: cred.user.uid,
-      username,
-      displayName,
+      uid: cred.user.uid, username, displayName,
       createdAt: firebase.firestore.FieldValue.serverTimestamp(),
       online: true
     });
-    batch.set(db.collection('usernames').doc(username), {
-      uid: cred.user.uid
-    });
+    batch.set(db.collection('usernames').doc(username), { uid: cred.user.uid });
     await batch.commit();
 
     showToast('Identity created. Welcome, agent.', 'success');
@@ -266,9 +490,8 @@ loginForm.addEventListener('submit', async e => {
   btn.innerHTML = '<span class="spinner"></span>';
 
   try {
-    const fakeEmail = `${username}@vile.secret`;
-    await auth.signInWithEmailAndPassword(fakeEmail, password);
-    showToast('Access granted. Welcome back.', 'success');
+    await auth.signInWithEmailAndPassword(`${username}@vile.secret`, password);
+    showToast('Access granted.', 'success');
   } catch (err) {
     authError.textContent = 'Invalid credentials. Access denied.';
     btn.disabled = false;
@@ -276,7 +499,6 @@ loginForm.addEventListener('submit', async e => {
   }
 });
 
-// Logout
 $('#logoutBtn').addEventListener('click', async () => {
   if (currentUser) {
     await db.collection('users').doc(currentUser.uid).update({ online: false });
@@ -284,7 +506,6 @@ $('#logoutBtn').addEventListener('click', async () => {
   await auth.signOut();
 });
 
-// Auth state listener
 auth.onAuthStateChanged(async user => {
   if (user) {
     const doc = await db.collection('users').doc(user.uid).get();
@@ -293,7 +514,7 @@ auth.onAuthStateChanged(async user => {
       await db.collection('users').doc(user.uid).update({ online: true });
       myAvatar.textContent = getInitials(currentUser.displayName);
       myDisplayName.textContent = currentUser.displayName;
-      switchScreen(chatScreen);
+      switchMsgScreen(chatScreen);
       loadConversations();
       listenOnlineUsers();
       listenForPresence();
@@ -302,11 +523,10 @@ auth.onAuthStateChanged(async user => {
     currentUser = null;
     currentChatId = null;
     currentPartner = null;
-    switchScreen(authScreen);
+    switchMsgScreen(authScreen);
     loginForm.classList.add('active');
     signupForm.classList.remove('active');
     authError.textContent = '';
-    // Reset form buttons
     loginForm.querySelector('.btn-primary').disabled = false;
     loginForm.querySelector('.btn-primary').innerHTML = '<span>Access Terminal</span><i class="fas fa-arrow-right"></i>';
     signupForm.querySelector('.btn-primary').disabled = false;
@@ -314,18 +534,7 @@ auth.onAuthStateChanged(async user => {
   }
 });
 
-// Online presence on close
-window.addEventListener('beforeunload', () => {
-  if (currentUser) {
-    navigator.sendBeacon && db.collection('users').doc(currentUser.uid).update({ online: false });
-  }
-});
-
-// ──────────────────────────────────────────────
-//  PRESENCE
-// ──────────────────────────────────────────────
 function listenForPresence() {
-  // Heartbeat every 60s
   setInterval(() => {
     if (currentUser) {
       db.collection('users').doc(currentUser.uid).update({
@@ -336,81 +545,78 @@ function listenForPresence() {
   }, 60000);
 }
 
-// ──────────────────────────────────────────────
-//  ONLINE USERS
-// ──────────────────────────────────────────────
 function listenOnlineUsers() {
-  db.collection('users').where('online', '==', true)
-    .onSnapshot(snap => {
-      onlineUsers.innerHTML = '';
-      snap.forEach(doc => {
-        const u = doc.data();
-        if (u.uid === currentUser.uid) return;
-        const li = document.createElement('li');
-        li.className = 'online-item';
-        li.innerHTML = `
-          <div class="online-dot-small"></div>
-          <span>${u.displayName} <span style="color:var(--text-muted);font-size:11px">@${u.username}</span></span>
-        `;
-        li.addEventListener('click', () => startChat(u));
-        onlineUsers.appendChild(li);
-      });
-      if (!onlineUsers.children.length) {
-        onlineUsers.innerHTML = '<li style="padding:8px 12px;font-size:12px;color:var(--text-muted)">No agents online</li>';
-      }
+  db.collection('users').where('online', '==', true).onSnapshot(snap => {
+    onlineUsers.innerHTML = '';
+    snap.forEach(doc => {
+      const u = doc.data();
+      if (u.uid === currentUser.uid) return;
+      const li = document.createElement('li');
+      li.className = 'online-item';
+      li.innerHTML = `
+        <div class="online-dot-small"></div>
+        <span>${u.displayName} <span style="color:var(--text-muted);font-size:11px">@${u.username}</span></span>
+      `;
+      li.addEventListener('click', () => startChat(u));
+      onlineUsers.appendChild(li);
     });
+    if (!onlineUsers.children.length) {
+      onlineUsers.innerHTML = '<li style="padding:8px 12px;font-size:12px;color:var(--text-muted)">No agents online</li>';
+    }
+  });
 }
 
-// ──────────────────────────────────────────────
-//  CONVERSATIONS
-// ──────────────────────────────────────────────
 function loadConversations() {
   db.collection('chats')
     .where('members', 'array-contains', currentUser.uid)
-    .orderBy('lastMessageTime', 'desc')
     .onSnapshot(snap => {
+      const docs = [];
+      snap.forEach(doc => docs.push({ id: doc.id, ...doc.data() }));
+      docs.sort((a, b) => {
+        const ta = a.lastMessageTime?.toMillis ? a.lastMessageTime.toMillis() : 0;
+        const tb = b.lastMessageTime?.toMillis ? b.lastMessageTime.toMillis() : 0;
+        return tb - ta;
+      });
+
       chatList.innerHTML = '';
-      snap.forEach(doc => {
-        const chat = doc.data();
-        const partnerId = chat.members.find(m => m !== currentUser.uid);
-        const partnerInfo = chat.memberInfo?.[partnerId];
+      docs.forEach(chat => {
+        const isGroup = !!chat.isGroup;
+        const partnerId = isGroup ? null : chat.members.find(m => m !== currentUser.uid);
+        const partnerInfo = partnerId ? chat.memberInfo?.[partnerId] : null;
 
         const li = document.createElement('li');
-        li.className = 'chat-item' + (currentChatId === doc.id ? ' active' : '');
-        li.dataset.chatId = doc.id;
-        li.dataset.partnerId = partnerId;
+        li.className = 'chat-item' + (currentChatId === chat.id ? ' active' : '');
+        li.dataset.chatId = chat.id;
 
-        const name = partnerInfo?.displayName || 'Unknown';
+        const name = isGroup ? (chat.groupName || 'Personal Group') : (partnerInfo?.displayName || 'Unknown');
         const lastMsg = chat.lastMessage || 'No messages yet';
         const time = chat.lastMessageTime ? formatTime(chat.lastMessageTime) : '';
         const unread = chat.unread?.[currentUser.uid] || 0;
 
         li.innerHTML = `
-          <div class="avatar">
-            ${getInitials(name)}
-          </div>
+          <div class="avatar ${isGroup ? 'group-avatar' : ''}">${isGroup ? '<i class="fas fa-users" style="font-size:16px"></i>' : getInitials(name)}</div>
           <div class="chat-item-info">
-            <div class="name">${name}</div>
-            <div class="last-msg">${lastMsg.length > 40 ? lastMsg.slice(0, 40) + '…' : lastMsg}</div>
+            <div class="name">${escapeHtml(name)}</div>
+            <div class="last-msg">${escapeHtml(lastMsg.length > 40 ? lastMsg.slice(0, 40) + '…' : lastMsg)}</div>
           </div>
           <div class="chat-item-meta">
             <span class="time">${time}</span>
             ${unread > 0 ? `<span class="unread-badge">${unread}</span>` : ''}
           </div>
         `;
-
         li.addEventListener('click', async () => {
-          const pDoc = await db.collection('users').doc(partnerId).get();
-          if (pDoc.exists) openChat(doc.id, pDoc.data());
+          if (isGroup) {
+            openChat(chat.id, chat);
+          } else {
+            const pDoc = await db.collection('users').doc(partnerId).get();
+            if (pDoc.exists) openChat(chat.id, pDoc.data(), chat);
+          }
         });
         chatList.appendChild(li);
       });
     });
 }
 
-// ──────────────────────────────────────────────
-//  START / OPEN CHAT
-// ──────────────────────────────────────────────
 async function startChat(partner) {
   const chatId = getChatId(currentUser.uid, partner.uid);
   const chatRef = db.collection('chats').doc(chatId);
@@ -418,6 +624,7 @@ async function startChat(partner) {
 
   if (!doc.exists) {
     await chatRef.set({
+      isGroup: false,
       members: [currentUser.uid, partner.uid],
       memberInfo: {
         [currentUser.uid]: { displayName: currentUser.displayName, username: currentUser.username },
@@ -429,65 +636,81 @@ async function startChat(partner) {
       createdAt: firebase.firestore.FieldValue.serverTimestamp()
     });
   }
-
   openChat(chatId, partner);
   newChatModal.classList.add('hidden');
 }
 
-function openChat(chatId, partner) {
+function openChat(chatId, partnerOrGroup, chatDocData = null) {
   if (chatUnsubscribe) chatUnsubscribe();
+  if (partnerUnsub) partnerUnsub();
+  if (chatMetaUnsub) chatMetaUnsub();
 
-  currentChatId  = chatId;
-  currentPartner = partner;
+  const isGroup = !!partnerOrGroup.isGroup;
+  currentChatId = chatId;
+  currentPartner = isGroup ? null : partnerOrGroup;
+  currentChatData = isGroup ? partnerOrGroup : chatDocData;
 
-  chatPartnerName.textContent = partner.displayName;
-  chatAvatar.textContent = getInitials(partner.displayName);
+  const title = isGroup ? (partnerOrGroup.groupName || 'Personal Group') : partnerOrGroup.displayName;
+  chatPartnerName.textContent = title;
+  chatAvatar.className = 'avatar' + (isGroup ? ' group-avatar' : '');
+  chatAvatar.innerHTML = isGroup ? '<i class="fas fa-users" style="font-size:15px"></i>' : getInitials(title);
 
   emptyState.style.display = 'none';
   activeChat.classList.remove('hidden');
   chatScreen.classList.add('chat-open');
 
-  // Mark as read
-  db.collection('chats').doc(chatId).update({
-    [`unread.${currentUser.uid}`]: 0
-  });
-
-  // Update active state
+  db.collection('chats').doc(chatId).update({ [`unread.${currentUser.uid}`]: 0 });
   $$('.chat-item').forEach(el => el.classList.toggle('active', el.dataset.chatId === chatId));
 
-  // Listen partner online status
-  db.collection('users').doc(partner.uid).onSnapshot(doc => {
-    if (doc.exists) {
-      const isOnline = doc.data().online;
-      chatPartnerStatus.textContent = isOnline ? 'online' : 'offline';
-      chatPartnerStatus.className = 'status-text ' + (isOnline ? 'online' : 'offline');
-    }
-  });
+  if (isGroup) {
+    const count = partnerOrGroup.members?.length || 1;
+    chatPartnerStatus.textContent = `${count} members`;
+    chatPartnerStatus.className = 'status-text online';
 
-  // Listen for typing
-  db.collection('chats').doc(chatId).onSnapshot(doc => {
-    if (doc.exists) {
+    chatMetaUnsub = db.collection('chats').doc(chatId).onSnapshot(doc => {
+      if (!doc.exists) return;
       const data = doc.data();
-      const partnerTyping = data.typing?.[partner.uid];
-      if (partnerTyping) {
-        chatPartnerStatus.textContent = 'typing…';
+      currentChatData = data;
+      const typingUsers = Object.entries(data.typing || {})
+        .filter(([uid, val]) => val && uid !== currentUser.uid)
+        .map(([uid]) => data.memberInfo?.[uid]?.displayName || 'Someone');
+      if (typingUsers.length) {
+        chatPartnerStatus.textContent = `${typingUsers.join(', ')} typing…`;
         chatPartnerStatus.className = 'status-text typing';
+      } else {
+        chatPartnerStatus.textContent = `${data.members?.length || count} members`;
+        chatPartnerStatus.className = 'status-text online';
       }
-    }
-  });
+    });
+  } else {
+    partnerUnsub = db.collection('users').doc(partnerOrGroup.uid).onSnapshot(doc => {
+      if (doc.exists) {
+        const isOnline = doc.data().online;
+        chatPartnerStatus.textContent = isOnline ? 'online' : 'offline';
+        chatPartnerStatus.className = 'status-text ' + (isOnline ? 'online' : 'offline');
+      }
+    });
 
-  // Load messages
+    chatMetaUnsub = db.collection('chats').doc(chatId).onSnapshot(doc => {
+      if (doc.exists) {
+        currentChatData = doc.data();
+        if (doc.data().typing?.[partnerOrGroup.uid]) {
+          chatPartnerStatus.textContent = 'typing…';
+          chatPartnerStatus.className = 'status-text typing';
+        }
+      }
+    });
+  }
+
   messagesDiv.innerHTML = '';
   let lastDate = '';
   chatUnsubscribe = db.collection('chats').doc(chatId)
-    .collection('messages')
-    .orderBy('timestamp', 'asc')
+    .collection('messages').orderBy('timestamp', 'asc')
     .onSnapshot(snap => {
       snap.docChanges().forEach(change => {
         if (change.type === 'added') {
           const msg = change.doc.data();
           const msgDate = msg.timestamp ? formatDate(msg.timestamp) : '';
-
           if (msgDate && msgDate !== lastDate) {
             lastDate = msgDate;
             const sep = document.createElement('div');
@@ -500,6 +723,10 @@ function openChat(chatId, partner) {
           const div = document.createElement('div');
           div.className = `message ${isSent ? 'sent' : 'received'}`;
 
+          const senderLabel = (isGroup && !isSent)
+            ? `<span class="msg-sender">${escapeHtml(msg.senderName || currentChatData?.memberInfo?.[msg.senderId]?.displayName || 'Agent')}</span>`
+            : '';
+
           let content = '';
           if (msg.type === 'image') {
             content = `<img class="msg-image" src="${msg.imageData}" alt="shared image" onclick="openLightbox(this.src)" />`;
@@ -509,6 +736,7 @@ function openChat(chatId, partner) {
           }
 
           div.innerHTML = `
+            ${senderLabel}
             <div class="message-bubble">${content}</div>
             <span class="message-time">${formatTime(msg.timestamp)}</span>
           `;
@@ -516,20 +744,14 @@ function openChat(chatId, partner) {
         }
       });
       scrollToBottom();
-
-      // Mark read if viewing
       if (snap.docChanges().length > 0) {
-        db.collection('chats').doc(chatId).update({
-          [`unread.${currentUser.uid}`]: 0
-        });
+        db.collection('chats').doc(chatId).update({ [`unread.${currentUser.uid}`]: 0 });
       }
     });
 }
 
 function scrollToBottom() {
-  requestAnimationFrame(() => {
-    messagesCont.scrollTop = messagesCont.scrollHeight;
-  });
+  requestAnimationFrame(() => { messagesCont.scrollTop = messagesCont.scrollHeight; });
 }
 
 function escapeHtml(text) {
@@ -538,19 +760,14 @@ function escapeHtml(text) {
   return d.innerHTML;
 }
 
-function openLightbox(src) {
+window.openLightbox = function(src) {
   lightboxImg.src = src;
   lightbox.classList.remove('hidden');
-}
+};
 
 $('#closeLightbox').addEventListener('click', () => lightbox.classList.add('hidden'));
-lightbox.addEventListener('click', e => {
-  if (e.target === lightbox) lightbox.classList.add('hidden');
-});
+lightbox.addEventListener('click', e => { if (e.target === lightbox) lightbox.classList.add('hidden'); });
 
-// ──────────────────────────────────────────────
-//  SEND MESSAGE
-// ──────────────────────────────────────────────
 async function sendMessage() {
   const text = messageInput.value.trim();
   if (!text && !pendingImage) return;
@@ -560,7 +777,8 @@ async function sendMessage() {
   messageInput.style.height = 'auto';
 
   const msgData = {
-    senderId:  currentUser.uid,
+    senderId: currentUser.uid,
+    senderName: currentUser.displayName,
     timestamp: firebase.firestore.FieldValue.serverTimestamp()
   };
 
@@ -575,76 +793,56 @@ async function sendMessage() {
   }
 
   try {
-    await db.collection('chats').doc(currentChatId)
-      .collection('messages').add(msgData);
-
-    // Update chat metadata
-    const lastMsg = msgData.type === 'image'
-      ? (text ? `📷 ${text}` : '📷 Image')
-      : text;
-
-    await db.collection('chats').doc(currentChatId).update({
-      lastMessage: lastMsg,
+    await db.collection('chats').doc(currentChatId).collection('messages').add(msgData);
+    const lastMsg = msgData.type === 'image' ? (text ? `📷 ${text}` : '📷 Image') : text;
+    const updateData = {
+      lastMessage: currentChatData?.isGroup ? `${currentUser.displayName}: ${lastMsg}` : lastMsg,
       lastMessageTime: firebase.firestore.FieldValue.serverTimestamp(),
-      [`unread.${currentPartner.uid}`]: firebase.firestore.FieldValue.increment(1),
       [`typing.${currentUser.uid}`]: false
+    };
+    const members = currentChatData?.members || (currentPartner ? [currentUser.uid, currentPartner.uid] : []);
+    members.forEach(uid => {
+      if (uid !== currentUser.uid) {
+        updateData[`unread.${uid}`] = firebase.firestore.FieldValue.increment(1);
+      }
     });
+    await db.collection('chats').doc(currentChatId).update(updateData);
   } catch (err) {
     showToast('Failed to send message', 'error');
-    console.error(err);
   }
 }
 
 sendBtn.addEventListener('click', sendMessage);
-
 messageInput.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.shiftKey) {
-    e.preventDefault();
-    sendMessage();
-  }
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
 });
-
-// Auto-resize textarea
 messageInput.addEventListener('input', () => {
   messageInput.style.height = 'auto';
   messageInput.style.height = Math.min(messageInput.scrollHeight, 120) + 'px';
-
-  // Typing indicator
   if (currentChatId) {
-    db.collection('chats').doc(currentChatId).update({
-      [`typing.${currentUser.uid}`]: true
-    });
+    db.collection('chats').doc(currentChatId).update({ [`typing.${currentUser.uid}`]: true });
     clearTimeout(typingTimeout);
     typingTimeout = setTimeout(() => {
-      db.collection('chats').doc(currentChatId).update({
-        [`typing.${currentUser.uid}`]: false
-      });
+      db.collection('chats').doc(currentChatId).update({ [`typing.${currentUser.uid}`]: false });
     }, 2000);
   }
 });
 
-// ──────────────────────────────────────────────
-//  IMAGE HANDLING — COMPRESS & SEND VIA FIRESTORE
-// ──────────────────────────────────────────────
+// Image compression (< 1MB for Firestore)
 imageInput.addEventListener('change', async e => {
   const file = e.target.files[0];
   if (!file) return;
-
-  if (!file.type.startsWith('image/')) {
-    showToast('Only image files allowed', 'error');
-    return;
-  }
+  if (!file.type.startsWith('image/')) { showToast('Only image files allowed', 'error'); return; }
 
   showToast('Compressing image…', 'info');
   try {
-    const compressed = await compressImage(file, 800, 0.6); // Max 800px, quality 0.6
+    const compressed = await compressImage(file, 800, 0.6);
     pendingImage = compressed;
     previewImg.src = compressed.dataUrl;
     imagePreview.classList.remove('hidden');
     showToast('Image ready to send', 'success');
   } catch (err) {
     showToast('Failed to process image', 'error');
-    console.error(err);
   }
   imageInput.value = '';
 });
@@ -657,41 +855,27 @@ function compressImage(file, maxDim = 800, quality = 0.6) {
       img.onload = () => {
         const canvas = document.createElement('canvas');
         let { width, height } = img;
-
-        // Scale down
         if (width > maxDim || height > maxDim) {
-          if (width > height) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
-          } else {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
-          }
+          if (width > height) { height = Math.round((height * maxDim) / width); width = maxDim; }
+          else { width = Math.round((width * maxDim) / height); height = maxDim; }
         }
-
-        canvas.width  = width;
-        canvas.height = height;
+        canvas.width = width; canvas.height = height;
         const ctx = canvas.getContext('2d');
         ctx.drawImage(img, 0, 0, width, height);
 
-        // Try progressively lower quality to stay under 1MB
-        let dataUrl;
-        let q = quality;
+        let dataUrl, q = quality;
         do {
           dataUrl = canvas.toDataURL('image/jpeg', q);
           q -= 0.1;
         } while (dataUrl.length > 1_000_000 && q > 0.1);
 
         if (dataUrl.length > 1_048_576) {
-          // Last resort: scale down further
-          const scale = 0.5;
-          canvas.width  = Math.round(width * scale);
-          canvas.height = Math.round(height * scale);
+          canvas.width = Math.round(width * 0.5);
+          canvas.height = Math.round(height * 0.5);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
           dataUrl = canvas.toDataURL('image/jpeg', 0.5);
         }
-
-        resolve({ dataUrl, blob: dataURLtoBlob(dataUrl) });
+        resolve({ dataUrl });
       };
       img.onerror = reject;
       img.src = e.target.result;
@@ -701,15 +885,6 @@ function compressImage(file, maxDim = 800, quality = 0.6) {
   });
 }
 
-function dataURLtoBlob(dataUrl) {
-  const [header, data] = dataUrl.split(',');
-  const mime = header.match(/:(.*?);/)[1];
-  const bin = atob(data);
-  const arr = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-  return new Blob([arr], { type: mime });
-}
-
 $('#cancelImage').addEventListener('click', clearImagePreview);
 function clearImagePreview() {
   pendingImage = null;
@@ -717,20 +892,15 @@ function clearImagePreview() {
   imagePreview.classList.add('hidden');
 }
 
-// ──────────────────────────────────────────────
-//  NEW CHAT MODAL
-// ──────────────────────────────────────────────
+// New Chat Modal
 $('#newChatBtn').addEventListener('click', () => {
   newChatModal.classList.remove('hidden');
   $('#findUsername').value = '';
   searchResult.innerHTML = '';
   setTimeout(() => $('#findUsername').focus(), 100);
 });
-
 $('#closeModal').addEventListener('click', () => newChatModal.classList.add('hidden'));
-newChatModal.addEventListener('click', e => {
-  if (e.target === newChatModal) newChatModal.classList.add('hidden');
-});
+newChatModal.addEventListener('click', e => { if (e.target === newChatModal) newChatModal.classList.add('hidden'); });
 
 $('#findUsername').addEventListener('input', debounce(async e => {
   const query = e.target.value.trim().toLowerCase();
@@ -740,14 +910,12 @@ $('#findUsername').addEventListener('input', debounce(async e => {
   const snap = await db.collection('users')
     .where('username', '>=', query)
     .where('username', '<=', query + '\uf8ff')
-    .limit(5)
-    .get();
+    .limit(5).get();
 
   if (snap.empty) {
     searchResult.innerHTML = '<p style="color:var(--text-muted);font-size:13px;text-align:center">No agents found</p>';
     return;
   }
-
   snap.forEach(doc => {
     const u = doc.data();
     if (u.uid === currentUser.uid) return;
@@ -770,15 +938,119 @@ $('#findUsername').addEventListener('input', debounce(async e => {
 
 function debounce(fn, ms) {
   let timer;
-  return (...args) => {
-    clearTimeout(timer);
-    timer = setTimeout(() => fn(...args), ms);
-  };
+  return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), ms); };
 }
 
 // ──────────────────────────────────────────────
-//  SEARCH CONVERSATIONS
+//  NEW PERSONAL GROUP MODAL
 // ──────────────────────────────────────────────
+const newGroupModal = $('#newGroupModal');
+const groupSearchResult = $('#groupSearchResult');
+const selectedGroupMembersEl = $('#selectedGroupMembers');
+
+function renderGroupMemberChips() {
+  selectedGroupMembersEl.innerHTML = '';
+  groupDraftMembers.forEach(u => {
+    const chip = document.createElement('span');
+    chip.className = 'member-chip';
+    chip.innerHTML = `${escapeHtml(u.displayName)} <button type="button">&times;</button>`;
+    chip.querySelector('button').addEventListener('click', () => {
+      groupDraftMembers = groupDraftMembers.filter(m => m.uid !== u.uid);
+      renderGroupMemberChips();
+    });
+    selectedGroupMembersEl.appendChild(chip);
+  });
+}
+
+$('#newGroupBtn').addEventListener('click', () => {
+  groupDraftMembers = [];
+  $('#groupNameInput').value = '';
+  $('#groupFindUsername').value = '';
+  groupSearchResult.innerHTML = '';
+  renderGroupMemberChips();
+  newGroupModal.classList.remove('hidden');
+  setTimeout(() => $('#groupNameInput').focus(), 100);
+});
+
+$('#closeGroupModal').addEventListener('click', () => newGroupModal.classList.add('hidden'));
+newGroupModal.addEventListener('click', e => { if (e.target === newGroupModal) newGroupModal.classList.add('hidden'); });
+
+$('#groupFindUsername').addEventListener('input', debounce(async e => {
+  const query = e.target.value.trim().toLowerCase();
+  groupSearchResult.innerHTML = '';
+  if (query.length < 2) return;
+
+  const snap = await db.collection('users')
+    .where('username', '>=', query)
+    .where('username', '<=', query + '\uf8ff')
+    .limit(5).get();
+
+  if (snap.empty) {
+    groupSearchResult.innerHTML = '<p style="color:var(--text-muted);font-size:13px;text-align:center">No agents found</p>';
+    return;
+  }
+  snap.forEach(doc => {
+    const u = doc.data();
+    if (u.uid === currentUser.uid || groupDraftMembers.some(m => m.uid === u.uid)) return;
+    const div = document.createElement('div');
+    div.className = 'search-result-item';
+    div.innerHTML = `
+      <div class="user-found">
+        <div class="avatar">${getInitials(u.displayName)}</div>
+        <div>
+          <div style="font-weight:600;font-size:14px">${escapeHtml(u.displayName)}</div>
+          <div style="font-size:12px;color:var(--text-muted)">@${escapeHtml(u.username)}</div>
+        </div>
+      </div>
+      <button class="btn-sm" type="button">Add</button>
+    `;
+    div.querySelector('.btn-sm').addEventListener('click', () => {
+      if (!groupDraftMembers.some(m => m.uid === u.uid)) {
+        groupDraftMembers.push(u);
+        renderGroupMemberChips();
+        div.remove();
+      }
+    });
+    groupSearchResult.appendChild(div);
+  });
+}, 300));
+
+$('#createGroupBtn').addEventListener('click', async () => {
+  const groupName = $('#groupNameInput').value.trim();
+  if (!groupName) { showToast('Enter a group name', 'error'); return; }
+  if (groupDraftMembers.length < 1) { showToast('Add at least 1 member', 'error'); return; }
+
+  const members = [currentUser.uid, ...groupDraftMembers.map(m => m.uid)];
+  const memberInfo = {
+    [currentUser.uid]: { displayName: currentUser.displayName, username: currentUser.username }
+  };
+  const unread = { [currentUser.uid]: 0 };
+  groupDraftMembers.forEach(m => {
+    memberInfo[m.uid] = { displayName: m.displayName, username: m.username };
+    unread[m.uid] = 0;
+  });
+
+  try {
+    const groupData = {
+      isGroup: true,
+      groupName,
+      createdBy: currentUser.uid,
+      members,
+      memberInfo,
+      lastMessage: 'Group created',
+      lastMessageTime: firebase.firestore.FieldValue.serverTimestamp(),
+      unread,
+      createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    };
+    const ref = await db.collection('chats').add(groupData);
+    newGroupModal.classList.add('hidden');
+    showToast(`Group "${groupName}" created`, 'success');
+    openChat(ref.id, { id: ref.id, ...groupData });
+  } catch (err) {
+    showToast('Failed to create group', 'error');
+  }
+});
+
 $('#searchUsers').addEventListener('input', e => {
   const q = e.target.value.trim().toLowerCase();
   $$('.chat-item').forEach(el => {
@@ -787,25 +1059,18 @@ $('#searchUsers').addEventListener('input', e => {
   });
 });
 
-// ──────────────────────────────────────────────
-//  CLEAR CHAT
-// ──────────────────────────────────────────────
 $('#clearChatBtn').addEventListener('click', async () => {
   if (!currentChatId) return;
   if (!confirm('Delete all messages in this channel? This cannot be undone.')) return;
-
   try {
     const batch = db.batch();
-    const snap = await db.collection('chats').doc(currentChatId)
-      .collection('messages').get();
+    const snap = await db.collection('chats').doc(currentChatId).collection('messages').get();
     snap.forEach(doc => batch.delete(doc.ref));
     await batch.commit();
-
     await db.collection('chats').doc(currentChatId).update({
       lastMessage: '',
       lastMessageTime: firebase.firestore.FieldValue.serverTimestamp()
     });
-
     messagesDiv.innerHTML = '';
     showToast('Channel cleared', 'success');
   } catch (err) {
@@ -813,14 +1078,55 @@ $('#clearChatBtn').addEventListener('click', async () => {
   }
 });
 
-// ──────────────────────────────────────────────
-//  BACK BUTTON (MOBILE)
-// ──────────────────────────────────────────────
 $('#backBtn').addEventListener('click', () => {
   chatScreen.classList.remove('chat-open');
   activeChat.classList.add('hidden');
   emptyState.style.display = '';
   if (chatUnsubscribe) chatUnsubscribe();
+  if (partnerUnsub) partnerUnsub();
+  if (chatMetaUnsub) chatMetaUnsub();
   currentChatId = null;
   currentPartner = null;
+  currentChatData = null;
+});
+
+// ──────────────────────────────────────────────
+//  PWA INSTALL PROMPT (ANDROID / DESKTOP / iOS)
+// ──────────────────────────────────────────────
+let deferredInstallPrompt = null;
+const installPwaBtn = $('#installPwaBtn');
+const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
+const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+
+if (isIos && !isStandalone && installPwaBtn) {
+  installPwaBtn.classList.remove('hidden');
+}
+
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  if (!isStandalone && installPwaBtn) {
+    installPwaBtn.classList.remove('hidden');
+  }
+});
+
+if (installPwaBtn) {
+  installPwaBtn.addEventListener('click', async () => {
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      const { outcome } = await deferredInstallPrompt.userChoice;
+      if (outcome === 'accepted') {
+        installPwaBtn.classList.add('hidden');
+        showToast('Calendar app installed!', 'success');
+      }
+      deferredInstallPrompt = null;
+    } else if (isIos) {
+      showToast('Tap Share button, then "Add to Home Screen"', 'info');
+    }
+  });
+}
+
+window.addEventListener('appinstalled', () => {
+  if (installPwaBtn) installPwaBtn.classList.add('hidden');
+  deferredInstallPrompt = null;
 });
