@@ -92,8 +92,8 @@
           </div>
         </div>
         <div class="cal-sidebar-footer">
-          <button class="cal-icon-btn"><i class="fas fa-cog"></i></button>
-          <button class="cal-icon-btn"><i class="fas fa-question-circle"></i></button>
+          <button id="calSettingsBtn" class="cal-icon-btn" title="Customize App Icon & Name"><i class="fas fa-cog"></i></button>
+          <button class="cal-icon-btn" title="Help"><i class="fas fa-question-circle"></i></button>
         </div>
       </aside>
 
@@ -136,6 +136,38 @@
         </div>
         <div class="fake-modal-footer">
           <button class="cal-save-btn" id="fakeSaveBtn">Save</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Customize PWA Icon & Name Modal -->
+    <div id="pwaIconModal" class="fake-modal hidden">
+      <div class="fake-modal-content">
+        <div class="fake-modal-header">
+          <h3>Customize App Icon</h3>
+          <button class="cal-icon-btn" id="closePwaIconModal"><i class="fas fa-xmark"></i></button>
+        </div>
+        <div class="fake-modal-body">
+          <div class="pwa-preview-row">
+            <img id="pwaIconPreview" src="icons/icon-192.png" alt="App Icon Preview" />
+            <div style="flex:1">
+              <label class="pwa-label">App Name</label>
+              <input type="text" id="pwaNameInput" class="fake-input" placeholder="My Calendar" maxlength="24" />
+            </div>
+          </div>
+          <label class="pwa-label">Choose a Preset Icon</label>
+          <div class="pwa-preset-grid" id="pwaPresetGrid"></div>
+          <div class="pwa-upload-row">
+            <label for="customPwaIconInput" class="cal-today-btn" style="cursor:pointer;display:inline-flex;align-items:center;gap:6px;">
+              <i class="fas fa-upload"></i> Upload Custom Image
+            </label>
+            <input type="file" id="customPwaIconInput" accept="image/*" hidden />
+            <button type="button" id="resetPwaIconBtn" class="cal-today-btn">Reset</button>
+          </div>
+          <p class="pwa-hint">Tip: Pick your icon before tapping <b>Install</b> (or reinstall the PWA) to update your home screen icon.</p>
+        </div>
+        <div class="fake-modal-footer">
+          <button class="cal-save-btn" id="savePwaIconBtn">Apply Icon</button>
         </div>
       </div>
     </div>
@@ -251,6 +283,7 @@
         <div class="sidebar-header">
           <div class="brand"><i class="fas fa-user-secret"></i><span>VILE</span></div>
           <div class="sidebar-header-actions">
+            <button id="notifToggleBtn" class="icon-btn" title="Enable Disguised Alerts"><i class="fas fa-bell"></i></button>
             <button id="newGroupBtn" class="icon-btn" title="New Group"><i class="fas fa-users"></i></button>
             <button id="newChatBtn" class="icon-btn" title="New Conversation"><i class="fas fa-pen-to-square"></i></button>
             <button id="exitMessenger" class="icon-btn" title="Exit to Calendar"><i class="fas fa-right-from-bracket"></i></button>

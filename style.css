@@ -377,6 +377,45 @@ a:hover { text-decoration: underline; }
 }
 .cal-save-btn:hover { background: #1557b0; }
 
+/* PWA Icon Customizer Modal */
+.pwa-preview-row {
+  display: flex; align-items: center; gap: 14px;
+}
+.pwa-preview-row img {
+  width: 60px; height: 60px;
+  border-radius: 14px;
+  border: 1px solid var(--cal-border);
+  object-fit: cover;
+  flex-shrink: 0;
+}
+.pwa-label {
+  display: block; font-size: 12px; font-weight: 600;
+  color: var(--cal-muted); margin-bottom: 4px;
+}
+.pwa-preset-grid {
+  display: grid; grid-template-columns: repeat(6, 1fr);
+  gap: 8px;
+}
+.pwa-preset-btn {
+  border: 2px solid transparent;
+  border-radius: 12px;
+  padding: 3px;
+  background: var(--cal-surface);
+  cursor: pointer;
+  transition: border-color 0.15s, transform 0.15s;
+}
+.pwa-preset-btn:hover { transform: scale(1.06); }
+.pwa-preset-btn.selected { border-color: var(--cal-blue); }
+.pwa-preset-btn img {
+  width: 100%; aspect-ratio: 1; border-radius: 9px; display: block;
+}
+.pwa-upload-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.pwa-hint {
+  font-size: 11px; color: var(--cal-muted); line-height: 1.4;
+}
+
 /* ═══════════════════════════════════════════════════════
    LAYER 2 — SECRET PIN GATE
    ═══════════════════════════════════════════════════════ */

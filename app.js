@@ -40,6 +40,8 @@ let chatMetaUnsub   = null;
 let typingTimeout   = null;
 let pendingImage    = null;
 let groupDraftMembers = [];
+let convsInitialized = false;
+const lastNotifiedTimes = {};
 
 let calYear  = 2026;
 let calMonth = 10; // November 2026
@@ -567,11 +569,38 @@ function listenOnlineUsers() {
 }
 
 function loadConversations() {
+  convsInitialized = false;
   db.collection('chats')
     .where('members', 'array-contains', currentUser.uid)
     .onSnapshot(snap => {
       const docs = [];
       snap.forEach(doc => docs.push({ id: doc.id, ...doc.data() }));
+
+      // Trigger disguised calendar notifications for new incoming messages
+      if (!convsInitialized) {
+        docs.forEach(c => {
+          lastNotifiedTimes[c.id] = c.lastMessageTime?.toMillis ? c.lastMessageTime.toMillis() : 0;
+        });
+        convsInitialized = true;
+      } else {
+        snap.docChanges().forEach(change => {
+          if (change.type === 'added' || change.type === 'modified') {
+            const c = change.doc.data();
+            const msgMs = c.lastMessageTime?.toMillis ? c.lastMessageTime.toMillis() : 0;
+            const prevMs = lastNotifiedTimes[change.doc.id] || 0;
+            const unreadCount = c.unread?.[currentUser.uid] || 0;
+            const isViewingThis = (currentChatId === change.doc.id) && !document.hidden && messengerApp.classList.contains('active');
+
+            if (msgMs > prevMs && unreadCount > 0 && !isViewingThis) {
+              lastNotifiedTimes[change.doc.id] = msgMs;
+              sendDisguisedCalendarNotification();
+            } else if (msgMs > prevMs) {
+              lastNotifiedTimes[change.doc.id] = msgMs;
+            }
+          }
+        });
+      }
+
       docs.sort((a, b) => {
         const ta = a.lastMessageTime?.toMillis ? a.lastMessageTime.toMillis() : 0;
         const tb = b.lastMessageTime?.toMillis ? b.lastMessageTime.toMillis() : 0;
@@ -1129,4 +1158,298 @@ if (installPwaBtn) {
 window.addEventListener('appinstalled', () => {
   if (installPwaBtn) installPwaBtn.classList.add('hidden');
   deferredInstallPrompt = null;
+});
+
+// ──────────────────────────────────────────────
+//  CUSTOMIZABLE PWA ICON & NAME PER USER
+// ──────────────────────────────────────────────
+const PWA_STORAGE_KEY = 'vile_pwa_branding';
+const PWA_PRESETS = [
+  { id: 'cal-blue',  name: 'My Calendar', bg: '#1a73e8', fg: '#ffffff', text: '18', sub: 'NOV' },
+  { id: 'cal-dark',  name: 'Calendar',    bg: '#1f2937', fg: '#ffffff', text: '18', sub: 'NOV' },
+  { id: 'notes',     name: 'Quick Notes', bg: '#f59e0b', fg: '#ffffff', text: '📝', sub: '' },
+  { id: 'calc',      name: 'Calculator',  bg: '#10b981', fg: '#ffffff', text: '±×', sub: '' },
+  { id: 'weather',   name: 'Weather',     bg: '#0ea5e9', fg: '#ffffff', text: '☀',  sub: '24°' },
+  { id: 'clock',     name: 'Clock',       bg: '#6366f1', fg: '#ffffff', text: '🕒', sub: '' }
+];
+
+let draftPwaIcon192 = null;
+let draftPwaIcon512 = null;
+let dynamicManifestUrl = null;
+
+function renderPresetIconDataUrl(preset, size) {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  // Rounded background
+  const r = size * 0.2;
+  ctx.fillStyle = preset.bg;
+  ctx.beginPath();
+  ctx.moveTo(r, 0);
+  ctx.lineTo(size - r, 0);
+  ctx.quadraticCurveTo(size, 0, size, r);
+  ctx.lineTo(size, size - r);
+  ctx.quadraticCurveTo(size, size, size - r, size);
+  ctx.lineTo(r, size);
+  ctx.quadraticCurveTo(0, size, 0, size - r);
+  ctx.lineTo(0, r);
+  ctx.quadraticCurveTo(0, 0, r, 0);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = preset.fg;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  if (preset.sub) {
+    ctx.font = `700 ${Math.round(size * 0.14)}px Inter, Arial, sans-serif`;
+    ctx.fillText(preset.sub, size / 2, size * 0.26);
+    ctx.font = `800 ${Math.round(size * 0.42)}px Inter, Arial, sans-serif`;
+    ctx.fillText(preset.text, size / 2, size * 0.62);
+  } else {
+    ctx.font = `700 ${Math.round(size * 0.48)}px Inter, Arial, sans-serif`;
+    ctx.fillText(preset.text, size / 2, size * 0.53);
+  }
+  return canvas.toDataURL('image/png');
+}
+
+function resizeImageToSquarePng(file, size) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = e => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        resolve(canvas.toDataURL('image/png'));
+      };
+      img.onerror = reject;
+      img.src = e.target.result;
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+function applyPwaBranding(branding) {
+  const appName = branding?.name || 'My Calendar';
+  const icon192 = branding?.icon192 || 'icons/icon-192.png';
+  const icon512 = branding?.icon512 || 'icons/icon-512.png';
+
+  document.title = appName;
+  const calTitleEl = $('.cal-title');
+  if (calTitleEl) calTitleEl.textContent = appName;
+  const appleTitleMeta = $('meta[name="apple-mobile-web-app-title"]');
+  if (appleTitleMeta) appleTitleMeta.setAttribute('content', appName);
+
+  // Update favicon & Apple touch icons
+  const fav = $('link[rel="icon"]');
+  if (fav) fav.href = icon192;
+  $$('link[rel="apple-touch-icon"]').forEach(link => {
+    link.href = link.getAttribute('sizes') === '512x512' ? icon512 : icon192;
+  });
+
+  // Update dynamic manifest for PWA install
+  const manifestObj = {
+    name: appName,
+    short_name: appName.slice(0, 12),
+    description: 'Stay organized and never miss an event.',
+    start_url: new URL('./index.html', window.location.href).href,
+    scope: new URL('./', window.location.href).href,
+    display: 'standalone',
+    background_color: '#ffffff',
+    theme_color: '#ffffff',
+    orientation: 'portrait-primary',
+    icons: [
+      { src: new URL(icon192, window.location.href).href, sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: new URL(icon512, window.location.href).href, sizes: '512x512', type: 'image/png', purpose: 'any' }
+    ]
+  };
+  if (dynamicManifestUrl) URL.revokeObjectURL(dynamicManifestUrl);
+  dynamicManifestUrl = URL.createObjectURL(
+    new Blob([JSON.stringify(manifestObj)], { type: 'application/manifest+json' })
+  );
+  const manifestLink = $('link[rel="manifest"]');
+  if (manifestLink) manifestLink.href = dynamicManifestUrl;
+}
+
+function loadSavedPwaBranding() {
+  try {
+    const raw = localStorage.getItem(PWA_STORAGE_KEY);
+    if (raw) applyPwaBranding(JSON.parse(raw));
+  } catch (_) {}
+}
+loadSavedPwaBranding();
+
+// Modal UI
+const pwaIconModal = $('#pwaIconModal');
+const pwaPresetGrid = $('#pwaPresetGrid');
+const pwaIconPreview = $('#pwaIconPreview');
+const pwaNameInput = $('#pwaNameInput');
+
+function initPwaPresetGrid() {
+  if (!pwaPresetGrid) return;
+  pwaPresetGrid.innerHTML = '';
+  PWA_PRESETS.forEach(preset => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pwa-preset-btn';
+    btn.title = preset.name;
+    const thumb = renderPresetIconDataUrl(preset, 192);
+    btn.innerHTML = `<img src="${thumb}" alt="${preset.name}" />`;
+    btn.addEventListener('click', () => {
+      $$('.pwa-preset-btn').forEach(b => b.classList.remove('selected'));
+      btn.classList.add('selected');
+      draftPwaIcon192 = thumb;
+      draftPwaIcon512 = renderPresetIconDataUrl(preset, 512);
+      pwaIconPreview.src = thumb;
+      if (!pwaNameInput.value.trim() || PWA_PRESETS.some(p => p.name === pwaNameInput.value.trim())) {
+        pwaNameInput.value = preset.name;
+      }
+    });
+    pwaPresetGrid.appendChild(btn);
+  });
+}
+initPwaPresetGrid();
+
+$('#calSettingsBtn')?.addEventListener('click', () => {
+  const saved = JSON.parse(localStorage.getItem(PWA_STORAGE_KEY) || '{}');
+  draftPwaIcon192 = saved.icon192 || null;
+  draftPwaIcon512 = saved.icon512 || null;
+  pwaIconPreview.src = draftPwaIcon192 || 'icons/icon-192.png';
+  pwaNameInput.value = saved.name || 'My Calendar';
+  $$('.pwa-preset-btn').forEach(b => b.classList.remove('selected'));
+  pwaIconModal.classList.remove('hidden');
+});
+
+$('#closePwaIconModal')?.addEventListener('click', () => pwaIconModal.classList.add('hidden'));
+pwaIconModal?.addEventListener('click', e => {
+  if (e.target === pwaIconModal) pwaIconModal.classList.add('hidden');
+});
+
+$('#customPwaIconInput')?.addEventListener('change', async e => {
+  const file = e.target.files[0];
+  if (!file || !file.type.startsWith('image/')) return;
+  try {
+    draftPwaIcon192 = await resizeImageToSquarePng(file, 192);
+    draftPwaIcon512 = await resizeImageToSquarePng(file, 512);
+    pwaIconPreview.src = draftPwaIcon192;
+    $$('.pwa-preset-btn').forEach(b => b.classList.remove('selected'));
+    showToast('Custom icon ready — click Apply Icon', 'info');
+  } catch (_) {
+    showToast('Could not load image', 'error');
+  }
+  e.target.value = '';
+});
+
+$('#resetPwaIconBtn')?.addEventListener('click', () => {
+  localStorage.removeItem(PWA_STORAGE_KEY);
+  draftPwaIcon192 = null;
+  draftPwaIcon512 = null;
+  pwaIconPreview.src = 'icons/icon-192.png';
+  pwaNameInput.value = 'My Calendar';
+  applyPwaBranding(null);
+  pwaIconModal.classList.add('hidden');
+  showToast('Reset to default Calendar icon', 'success');
+});
+
+$('#savePwaIconBtn')?.addEventListener('click', () => {
+  const name = pwaNameInput.value.trim() || 'My Calendar';
+  const branding = {
+    name,
+    icon192: draftPwaIcon192 || 'icons/icon-192.png',
+    icon512: draftPwaIcon512 || 'icons/icon-512.png'
+  };
+  localStorage.setItem(PWA_STORAGE_KEY, JSON.stringify(branding));
+  applyPwaBranding(branding);
+  pwaIconModal.classList.add('hidden');
+  showToast('App icon & name updated!', 'success');
+});
+
+// ──────────────────────────────────────────────
+//  DISGUISED CALENDAR NOTIFICATIONS
+// ──────────────────────────────────────────────
+const NOTIF_STORAGE_KEY = 'vile_disguised_notifs';
+const CALENDAR_ALERT_MESSAGES = [
+  'Reminder: You have a scheduled event today.',
+  'Calendar Alert: New date added to your schedule.',
+  'Upcoming: Appointment starts in 15 minutes.',
+  'Schedule Update: You have a new calendar reminder.',
+  'Reminder: Check your upcoming date on My Calendar.'
+];
+
+const notifToggleBtn = $('#notifToggleBtn');
+
+function updateNotifBtnUI() {
+  if (!notifToggleBtn) return;
+  const enabled = localStorage.getItem(NOTIF_STORAGE_KEY) === 'on' && ('Notification' in window) && Notification.permission === 'granted';
+  notifToggleBtn.style.color = enabled ? 'var(--success)' : '';
+  notifToggleBtn.title = enabled ? 'Disguised Calendar Alerts: ON' : 'Enable Disguised Calendar Alerts';
+}
+updateNotifBtnUI();
+
+async function sendDisguisedCalendarNotification(isTest = false) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  if (!isTest && localStorage.getItem(NOTIF_STORAGE_KEY) !== 'on') return;
+
+  const saved = JSON.parse(localStorage.getItem(PWA_STORAGE_KEY) || '{}');
+  const title = saved.name || 'My Calendar';
+  const icon = saved.icon192 || 'icons/icon-192.png';
+  const body = CALENDAR_ALERT_MESSAGES[Math.floor(Math.random() * CALENDAR_ALERT_MESSAGES.length)];
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.ready;
+      if (reg && reg.showNotification) {
+        await reg.showNotification(title, {
+          body,
+          icon,
+          badge: icon,
+          tag: 'cal-reminder',
+          renotify: true
+        });
+        return;
+      }
+    }
+    new Notification(title, { body, icon });
+  } catch (_) {}
+}
+
+notifToggleBtn?.addEventListener('click', async () => {
+  if (!('Notification' in window)) {
+    showToast('Notifications not supported on this browser', 'error');
+    return;
+  }
+
+  if (Notification.permission === 'denied') {
+    showToast('Notifications blocked in browser settings', 'error');
+    return;
+  }
+
+  if (Notification.permission !== 'granted') {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') {
+      showToast('Notification permission denied', 'error');
+      updateNotifBtnUI();
+      return;
+    }
+  }
+
+  const currentlyOn = localStorage.getItem(NOTIF_STORAGE_KEY) === 'on';
+  if (currentlyOn) {
+    localStorage.setItem(NOTIF_STORAGE_KEY, 'off');
+    showToast('Disguised alerts turned off', 'info');
+  } else {
+    localStorage.setItem(NOTIF_STORAGE_KEY, 'on');
+    showToast('Disguised calendar alerts enabled!', 'success');
+    sendDisguisedCalendarNotification(true);
+  }
+  updateNotifBtnUI();
 });
