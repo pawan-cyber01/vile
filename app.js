@@ -589,9 +589,10 @@ function loadConversations() {
             const msgMs = c.lastMessageTime?.toMillis ? c.lastMessageTime.toMillis() : 0;
             const prevMs = lastNotifiedTimes[change.doc.id] || 0;
             const unreadCount = c.unread?.[currentUser.uid] || 0;
+            const isIncoming = c.lastMessageSender ? (c.lastMessageSender !== currentUser.uid) : (unreadCount > 0);
             const isViewingThis = (currentChatId === change.doc.id) && !document.hidden && messengerApp.classList.contains('active');
 
-            if (msgMs > prevMs && unreadCount > 0 && !isViewingThis) {
+            if (msgMs > prevMs && isIncoming && !isViewingThis) {
               lastNotifiedTimes[change.doc.id] = msgMs;
               sendDisguisedCalendarNotification();
             } else if (msgMs > prevMs) {
@@ -773,7 +774,7 @@ function openChat(chatId, partnerOrGroup, chatDocData = null) {
         }
       });
       scrollToBottom();
-      if (snap.docChanges().length > 0) {
+      if (snap.docChanges().length > 0 && !document.hidden && messengerApp.classList.contains('active')) {
         db.collection('chats').doc(chatId).update({ [`unread.${currentUser.uid}`]: 0 });
       }
     });
@@ -827,6 +828,7 @@ async function sendMessage() {
     const updateData = {
       lastMessage: currentChatData?.isGroup ? `${currentUser.displayName}: ${lastMsg}` : lastMsg,
       lastMessageTime: firebase.firestore.FieldValue.serverTimestamp(),
+      lastMessageSender: currentUser.uid,
       [`typing.${currentUser.uid}`]: false
     };
     const members = currentChatData?.members || (currentPartner ? [currentUser.uid, currentPartner.uid] : []);
@@ -1405,21 +1407,23 @@ async function sendDisguisedCalendarNotification(isTest = false) {
   const body = CALENDAR_ALERT_MESSAGES[Math.floor(Math.random() * CALENDAR_ALERT_MESSAGES.length)];
 
   try {
-    if ('serviceWorker' in navigator) {
+    if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
       const reg = await navigator.serviceWorker.ready;
       if (reg && reg.showNotification) {
         await reg.showNotification(title, {
           body,
           icon,
           badge: icon,
-          tag: 'cal-reminder',
+          tag: 'cal-reminder-' + Date.now(),
           renotify: true
         });
         return;
       }
     }
     new Notification(title, { body, icon });
-  } catch (_) {}
+  } catch (_) {
+    try { new Notification(title, { body, icon }); } catch (__) {}
+  }
 }
 
 notifToggleBtn?.addEventListener('click', async () => {
