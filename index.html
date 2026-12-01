@@ -120,18 +120,18 @@
           <button class="cal-icon-btn" id="closeFakeModal"><i class="fas fa-xmark"></i></button>
         </div>
         <div class="fake-modal-body">
-          <input type="text" placeholder="Add title" class="fake-input title-input" />
+          <input type="text" id="fakeEventTitle" placeholder="Add title" class="fake-input title-input" />
           <div class="fake-row">
             <i class="fas fa-clock"></i>
             <span id="fakeEventDate">Wednesday, November 18</span>
           </div>
           <div class="fake-row">
             <i class="fas fa-align-left"></i>
-            <input type="text" placeholder="Add description" class="fake-input" />
+            <input type="text" id="fakeEventDesc" placeholder="Add description" class="fake-input" />
           </div>
           <div class="fake-row">
             <i class="fas fa-map-marker-alt"></i>
-            <input type="text" placeholder="Add location" class="fake-input" />
+            <input type="text" id="fakeEventLoc" placeholder="Add location" class="fake-input" />
           </div>
         </div>
         <div class="fake-modal-footer">
@@ -284,6 +284,7 @@
           <div class="brand"><i class="fas fa-user-secret"></i><span>VILE</span></div>
           <div class="sidebar-header-actions">
             <button id="notifToggleBtn" class="icon-btn" title="Enable Disguised Alerts"><i class="fas fa-bell"></i></button>
+            <button id="vileSettingsBtn" class="icon-btn" title="Stealth & Security Settings"><i class="fas fa-shield-halved"></i></button>
             <button id="newGroupBtn" class="icon-btn" title="New Group"><i class="fas fa-users"></i></button>
             <button id="newChatBtn" class="icon-btn" title="New Conversation"><i class="fas fa-pen-to-square"></i></button>
             <button id="exitMessenger" class="icon-btn" title="Exit to Calendar"><i class="fas fa-right-from-bracket"></i></button>
@@ -333,6 +334,7 @@
               </div>
             </div>
             <div class="chat-actions">
+              <button id="panicLockBtn" class="icon-btn" title="Panic Lock (Esc x2)"><i class="fas fa-lock"></i></button>
               <button id="clearChatBtn" class="icon-btn" title="Clear Chat"><i class="fas fa-broom"></i></button>
             </div>
           </div>
@@ -340,6 +342,13 @@
             <div id="messages" class="messages"></div>
           </div>
           <div class="chat-input-area">
+            <div id="replyPreview" class="reply-preview hidden">
+              <div class="reply-preview-text">
+                <strong id="replySender">Agent</strong>
+                <span id="replySnippet">Message…</span>
+              </div>
+              <button id="cancelReply" class="icon-btn"><i class="fas fa-xmark"></i></button>
+            </div>
             <div id="imagePreview" class="image-preview hidden">
               <img id="previewImg" src="" alt="preview" />
               <button id="cancelImage" class="icon-btn"><i class="fas fa-xmark"></i></button>
@@ -347,6 +356,8 @@
             <div class="input-row">
               <label for="imageInput" class="icon-btn" title="Send Image"><i class="fas fa-paperclip"></i></label>
               <input type="file" id="imageInput" accept="image/*" hidden />
+              <button id="ttlBtn" type="button" class="icon-btn ttl-btn" title="Disappearing Timer: Off"><i class="fas fa-hourglass-half"></i><span id="ttlLabel"></span></button>
+              <button id="micBtn" type="button" class="icon-btn mic-btn" title="Record Voice Note"><i class="fas fa-microphone"></i></button>
               <div class="message-input-wrapper">
                 <textarea id="messageInput" placeholder="Type a secret message…" rows="1"></textarea>
               </div>
@@ -395,6 +406,55 @@
             <div id="groupSearchResult" class="search-result"></div>
             <button id="createGroupBtn" class="btn-primary" style="width:100%;margin-top:16px;">
               <span>Create Group</span><i class="fas fa-check"></i>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Stealth & Security Settings Modal -->
+      <div id="vileSettingsModal" class="modal hidden">
+        <div class="modal-content">
+          <div class="modal-header">
+            <h2><i class="fas fa-shield-halved"></i> Stealth &amp; Security</h2>
+            <button id="closeVileSettings" class="icon-btn"><i class="fas fa-xmark"></i></button>
+          </div>
+          <div class="modal-body vile-settings-body">
+            <div class="setting-field">
+              <label>Secret Calendar Date (Trigger)</label>
+              <div class="input-wrapper">
+                <i class="fas fa-calendar-day"></i>
+                <input type="date" id="settingSecretDate" />
+              </div>
+            </div>
+            <div class="setting-row-2">
+              <div class="setting-field">
+                <label>Access PIN (6 digits)</label>
+                <div class="input-wrapper">
+                  <i class="fas fa-key"></i>
+                  <input type="password" id="settingAccessPin" maxlength="6" inputmode="numeric" placeholder="012424" />
+                </div>
+              </div>
+              <div class="setting-field">
+                <label>Decoy PIN (optional)</label>
+                <div class="input-wrapper">
+                  <i class="fas fa-mask"></i>
+                  <input type="password" id="settingDecoyPin" maxlength="6" inputmode="numeric" placeholder="e.g. 000000" />
+                </div>
+              </div>
+            </div>
+            <div class="setting-field">
+              <label>E2EE Shared Passphrase (AES-GCM, optional)</label>
+              <div class="input-wrapper">
+                <i class="fas fa-lock"></i>
+                <input type="password" id="settingE2eeKey" placeholder="Same passphrase with friends…" />
+              </div>
+            </div>
+            <label class="setting-toggle">
+              <input type="checkbox" id="settingSoundEnabled" checked />
+              <span>Play subtle chime on incoming messages</span>
+            </label>
+            <button id="saveVileSettingsBtn" class="btn-primary" style="width:100%;margin-top:8px;">
+              <span>Save Security Settings</span><i class="fas fa-check"></i>
             </button>
           </div>
         </div>

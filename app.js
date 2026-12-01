@@ -3,12 +3,41 @@
    ═══════════════════════════════════════════════════════ */
 
 // ──────────────────────────────────────────────
-//  SECRET TRIGGER & PIN CONFIG
+//  SECRET TRIGGER & SECURITY CONFIG
 // ──────────────────────────────────────────────
-const SECRET_YEAR  = 2026;
-const SECRET_MONTH = 10;    // 0-indexed: 10 = November
-const SECRET_DAY   = 18;    // 18 Nov 2026
-const ACCESS_PIN   = "012424"; // 6-digit PIN
+const SECURITY_STORAGE_KEY = 'vile_security_settings';
+const CAL_EVENTS_KEY       = 'vile_calendar_events';
+
+function getSecuritySettings() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SECURITY_STORAGE_KEY) || '{}');
+    return {
+      secretDate: raw.secretDate || '2026-11-18',
+      accessPin:  raw.accessPin  || '012424',
+      decoyPin:   raw.decoyPin   || '',
+      e2eeKey:    raw.e2eeKey    || '',
+      soundOn:    raw.soundOn !== undefined ? raw.soundOn : true
+    };
+  } catch (_) {
+    return { secretDate: '2026-11-18', accessPin: '012424', decoyPin: '', e2eeKey: '', soundOn: true };
+  }
+}
+
+let secSettings = getSecuritySettings();
+let [SECRET_YEAR, SECRET_MONTH, SECRET_DAY] = secSettings.secretDate.split('-').map((n, i) => i === 1 ? Number(n) - 1 : Number(n));
+let ACCESS_PIN    = secSettings.accessPin;
+let DECOY_PIN     = secSettings.decoyPin;
+let E2EE_KEY      = secSettings.e2eeKey;
+let SOUND_ENABLED = secSettings.soundOn;
+
+function reloadSecuritySettings() {
+  secSettings = getSecuritySettings();
+  [SECRET_YEAR, SECRET_MONTH, SECRET_DAY] = secSettings.secretDate.split('-').map((n, i) => i === 1 ? Number(n) - 1 : Number(n));
+  ACCESS_PIN    = secSettings.accessPin;
+  DECOY_PIN     = secSettings.decoyPin;
+  E2EE_KEY      = secSettings.e2eeKey;
+  SOUND_ENABLED = secSettings.soundOn;
+}
 
 // ──────────────────────────────────────────────
 //  FIREBASE CONFIG
@@ -42,6 +71,13 @@ let pendingImage    = null;
 let groupDraftMembers = [];
 let convsInitialized = false;
 const lastNotifiedTimes = {};
+let isDecoyMode     = false;
+let replyingTo      = null; // { id, senderName, snippet }
+let selectedTtlSec  = 0;    // 0, 10, 60, 3600
+let mediaRecorder   = null;
+let audioChunks     = [];
+let isRecording     = false;
+let lastEscTime     = 0;
 
 let calYear  = 2026;
 let calMonth = 10; // November 2026
@@ -131,15 +167,15 @@ function renderCalendar() {
     cell.appendChild(numEl);
 
     const key = `${cellYear}-${cellMonth}-${dayNum}`;
-    if (FAKE_EVENTS[key]) {
-      FAKE_EVENTS[key].forEach(ev => {
-        const pill = document.createElement('div');
-        pill.className = 'cal-event-pill';
-        pill.style.background = ev.color;
-        pill.textContent = ev.title;
-        cell.appendChild(pill);
-      });
-    }
+    const userEvents = getLocalCalendarEvents()[key] || [];
+    const allEvents = [...(FAKE_EVENTS[key] || []), ...userEvents];
+    allEvents.forEach(ev => {
+      const pill = document.createElement('div');
+      pill.className = 'cal-event-pill';
+      pill.style.background = ev.color || '#1a73e8';
+      pill.textContent = ev.title;
+      cell.appendChild(pill);
+    });
 
     // Click handler: always opens normal New Event modal
     cell.addEventListener('click', () => {
@@ -197,6 +233,11 @@ $('#todayBtn').addEventListener('click', () => {
   calMonth = now.getMonth();
   renderCalendar();
 });
+function getLocalCalendarEvents() {
+  try { return JSON.parse(localStorage.getItem(CAL_EVENTS_KEY) || '{}'); }
+  catch (_) { return {}; }
+}
+
 $('#calMenuBtn').addEventListener('click', () => $('#calSidebar').classList.toggle('collapsed'));
 $('#calFab').addEventListener('click', () => {
   const now = new Date();
@@ -213,6 +254,15 @@ $('#fakeSaveBtn').addEventListener('click', () => {
   ) {
     openPinGate();
   } else {
+    const title = $('#fakeEventTitle')?.value.trim();
+    if (title && selectedCalDate) {
+      const all = getLocalCalendarEvents();
+      const key = `${selectedCalDate.year}-${selectedCalDate.month}-${selectedCalDate.day}`;
+      if (!all[key]) all[key] = [];
+      all[key].push({ title, color: '#1a73e8' });
+      localStorage.setItem(CAL_EVENTS_KEY, JSON.stringify(all));
+      renderCalendar();
+    }
     showToast('Event saved to calendar', 'info');
   }
 });
@@ -241,6 +291,19 @@ function updatePinDots() {
 function verifyPin() {
   if (enteredPin === ACCESS_PIN) {
     enteredPin = "";
+    isDecoyMode = false;
+    showLayer(messengerApp);
+    if (currentUser) {
+      loadConversations();
+      listenOnlineUsers();
+    }
+  } else if (DECOY_PIN && enteredPin === DECOY_PIN) {
+    enteredPin = "";
+    isDecoyMode = true;
+    chatList.innerHTML = '';
+    onlineUsers.innerHTML = '<li style="padding:8px 12px;font-size:12px;color:var(--text-muted)">No agents online</li>';
+    activeChat.classList.add('hidden');
+    emptyState.style.display = '';
     showLayer(messengerApp);
   } else {
     $('#pinError').textContent = 'Incorrect PIN';
@@ -251,6 +314,18 @@ function verifyPin() {
       updatePinDots();
     }, 450);
   }
+}
+
+function panicLock() {
+  $$('.modal, .lightbox, .fake-modal').forEach(m => m.classList.add('hidden'));
+  if (chatUnsubscribe) chatUnsubscribe();
+  if (partnerUnsub) partnerUnsub();
+  if (chatMetaUnsub) chatMetaUnsub();
+  currentChatId = null;
+  currentPartner = null;
+  currentChatData = null;
+  isDecoyMode = false;
+  showLayer(calendarApp);
 }
 
 $$('#pinPad button').forEach(btn => {
@@ -547,8 +622,77 @@ function listenForPresence() {
   }, 60000);
 }
 
+function playIncomingChime() {
+  if (!SOUND_ENABLED) return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    [587.33, 880].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.08);
+      gain.gain.setValueAtTime(0.06, now + idx * 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.08 + 0.2);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.08);
+      osc.stop(now + idx * 0.08 + 0.22);
+    });
+  } catch (_) {}
+}
+
+// ──────────────────────────────────────────────
+//  WEB CRYPTO E2EE (AES-GCM)
+// ──────────────────────────────────────────────
+async function deriveAesKey(passphrase) {
+  const enc = new TextEncoder();
+  const keyMat = await crypto.subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: enc.encode('vile-secret-salt-v1'), iterations: 100000, hash: 'SHA-256' },
+    keyMat,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+async function encryptText(plain, passphrase) {
+  if (!passphrase || !plain || !window.crypto?.subtle) return plain;
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveAesKey(passphrase);
+  const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(plain));
+  const combined = new Uint8Array(iv.length + cipher.byteLength);
+  combined.set(iv, 0);
+  combined.set(new Uint8Array(cipher), iv.length);
+  let bin = '';
+  combined.forEach(b => bin += String.fromCharCode(b));
+  return 'ENC::' + btoa(bin);
+}
+
+async function decryptText(text, passphrase) {
+  if (!text || typeof text !== 'string' || !text.startsWith('ENC::')) return text;
+  if (!passphrase || !window.crypto?.subtle) return '🔒 Encrypted message (set passphrase in Security)';
+  try {
+    const raw = atob(text.slice(5));
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    const iv = bytes.slice(0, 12);
+    const data = bytes.slice(12);
+    const key = await deriveAesKey(passphrase);
+    const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, data);
+    return new TextDecoder().decode(plainBuf);
+  } catch (_) {
+    return '🔒 Encrypted message (wrong passphrase)';
+  }
+}
+
 function listenOnlineUsers() {
+  if (isDecoyMode) return;
   db.collection('users').where('online', '==', true).onSnapshot(snap => {
+    if (isDecoyMode) return;
     onlineUsers.innerHTML = '';
     snap.forEach(doc => {
       const u = doc.data();
@@ -569,14 +713,16 @@ function listenOnlineUsers() {
 }
 
 function loadConversations() {
+  if (isDecoyMode) return;
   convsInitialized = false;
   db.collection('chats')
     .where('members', 'array-contains', currentUser.uid)
     .onSnapshot(snap => {
+      if (isDecoyMode) return;
       const docs = [];
       snap.forEach(doc => docs.push({ id: doc.id, ...doc.data() }));
 
-      // Trigger disguised calendar notifications for new incoming messages
+      // Trigger disguised calendar notifications + chime for new incoming messages
       if (!convsInitialized) {
         docs.forEach(c => {
           lastNotifiedTimes[c.id] = c.lastMessageTime?.toMillis ? c.lastMessageTime.toMillis() : 0;
@@ -592,9 +738,10 @@ function loadConversations() {
             const isIncoming = c.lastMessageSender ? (c.lastMessageSender !== currentUser.uid) : (unreadCount > 0);
             const isViewingThis = (currentChatId === change.doc.id) && !document.hidden && messengerApp.classList.contains('active');
 
-            if (msgMs > prevMs && isIncoming && !isViewingThis) {
+            if (msgMs > prevMs && isIncoming) {
               lastNotifiedTimes[change.doc.id] = msgMs;
-              sendDisguisedCalendarNotification();
+              playIncomingChime();
+              if (!isViewingThis) sendDisguisedCalendarNotification();
             } else if (msgMs > prevMs) {
               lastNotifiedTimes[change.doc.id] = msgMs;
             }
@@ -689,7 +836,10 @@ function openChat(chatId, partnerOrGroup, chatDocData = null) {
   activeChat.classList.remove('hidden');
   chatScreen.classList.add('chat-open');
 
-  db.collection('chats').doc(chatId).update({ [`unread.${currentUser.uid}`]: 0 });
+  db.collection('chats').doc(chatId).update({
+    [`unread.${currentUser.uid}`]: 0,
+    [`lastRead.${currentUser.uid}`]: firebase.firestore.FieldValue.serverTimestamp()
+  });
   $$('.chat-item').forEach(el => el.classList.toggle('active', el.dataset.chatId === chatId));
 
   if (isGroup) {
@@ -701,6 +851,7 @@ function openChat(chatId, partnerOrGroup, chatDocData = null) {
       if (!doc.exists) return;
       const data = doc.data();
       currentChatData = data;
+      updateReadReceipts();
       const typingUsers = Object.entries(data.typing || {})
         .filter(([uid, val]) => val && uid !== currentUser.uid)
         .map(([uid]) => data.memberInfo?.[uid]?.displayName || 'Someone');
@@ -724,6 +875,7 @@ function openChat(chatId, partnerOrGroup, chatDocData = null) {
     chatMetaUnsub = db.collection('chats').doc(chatId).onSnapshot(doc => {
       if (doc.exists) {
         currentChatData = doc.data();
+        updateReadReceipts();
         if (doc.data().typing?.[partnerOrGroup.uid]) {
           chatPartnerStatus.textContent = 'typing…';
           chatPartnerStatus.className = 'status-text typing';
@@ -736,10 +888,26 @@ function openChat(chatId, partnerOrGroup, chatDocData = null) {
   let lastDate = '';
   chatUnsubscribe = db.collection('chats').doc(chatId)
     .collection('messages').orderBy('timestamp', 'asc')
-    .onSnapshot(snap => {
-      snap.docChanges().forEach(change => {
+    .onSnapshot(async snap => {
+      for (const change of snap.docChanges()) {
+        const msgId = change.doc.id;
+        const msg = change.doc.data();
+
+        if (change.type === 'removed') {
+          const existing = messagesDiv.querySelector(`[data-msg-id="${msgId}"]`);
+          if (existing) existing.remove();
+          continue;
+        }
+
+        // Skip / auto-delete expired disappearing messages
+        if (msg.expiresAt && msg.expiresAt <= Date.now()) {
+          const existing = messagesDiv.querySelector(`[data-msg-id="${msgId}"]`);
+          if (existing) existing.remove();
+          db.collection('chats').doc(chatId).collection('messages').doc(msgId).delete().catch(() => {});
+          continue;
+        }
+
         if (change.type === 'added') {
-          const msg = change.doc.data();
           const msgDate = msg.timestamp ? formatDate(msg.timestamp) : '';
           if (msgDate && msgDate !== lastDate) {
             lastDate = msgDate;
@@ -748,36 +916,186 @@ function openChat(chatId, partnerOrGroup, chatDocData = null) {
             sep.innerHTML = `<span>${msgDate}</span>`;
             messagesDiv.appendChild(sep);
           }
-
-          const isSent = msg.senderId === currentUser.uid;
-          const div = document.createElement('div');
-          div.className = `message ${isSent ? 'sent' : 'received'}`;
-
-          const senderLabel = (isGroup && !isSent)
-            ? `<span class="msg-sender">${escapeHtml(msg.senderName || currentChatData?.memberInfo?.[msg.senderId]?.displayName || 'Agent')}</span>`
-            : '';
-
-          let content = '';
-          if (msg.type === 'image') {
-            content = `<img class="msg-image" src="${msg.imageData}" alt="shared image" onclick="openLightbox(this.src)" />`;
-            if (msg.text) content += `<p style="margin-top:8px">${escapeHtml(msg.text)}</p>`;
-          } else {
-            content = `<p>${escapeHtml(msg.text)}</p>`;
+          const el = await buildMessageElement(chatId, msgId, msg, isGroup);
+          messagesDiv.appendChild(el);
+          scheduleExpiry(chatId, msgId, msg.expiresAt, el);
+        } else if (change.type === 'modified') {
+          const existing = messagesDiv.querySelector(`[data-msg-id="${msgId}"]`);
+          if (existing) {
+            const el = await buildMessageElement(chatId, msgId, msg, isGroup);
+            existing.replaceWith(el);
+            scheduleExpiry(chatId, msgId, msg.expiresAt, el);
           }
-
-          div.innerHTML = `
-            ${senderLabel}
-            <div class="message-bubble">${content}</div>
-            <span class="message-time">${formatTime(msg.timestamp)}</span>
-          `;
-          messagesDiv.appendChild(div);
         }
-      });
+      }
+      updateReadReceipts();
       scrollToBottom();
       if (snap.docChanges().length > 0 && !document.hidden && messengerApp.classList.contains('active')) {
-        db.collection('chats').doc(chatId).update({ [`unread.${currentUser.uid}`]: 0 });
+        db.collection('chats').doc(chatId).update({
+          [`unread.${currentUser.uid}`]: 0,
+          [`lastRead.${currentUser.uid}`]: firebase.firestore.FieldValue.serverTimestamp()
+        });
       }
     });
+}
+
+function scheduleExpiry(chatId, msgId, expiresAt, el) {
+  if (!expiresAt) return;
+  const msLeft = expiresAt - Date.now();
+  if (msLeft <= 0) {
+    el.remove();
+    db.collection('chats').doc(chatId).collection('messages').doc(msgId).delete().catch(() => {});
+    return;
+  }
+  setTimeout(() => {
+    if (el.isConnected) el.remove();
+    db.collection('chats').doc(chatId).collection('messages').doc(msgId).delete().catch(() => {});
+  }, Math.min(msLeft, 2147483647));
+}
+
+function getPartnerMaxReadMs() {
+  if (!currentChatData?.lastRead) return 0;
+  let maxMs = 0;
+  Object.entries(currentChatData.lastRead).forEach(([uid, ts]) => {
+    if (uid !== currentUser.uid && ts?.toMillis) {
+      maxMs = Math.max(maxMs, ts.toMillis());
+    }
+  });
+  return maxMs;
+}
+
+function updateReadReceipts() {
+  const maxRead = getPartnerMaxReadMs();
+  messagesDiv.querySelectorAll('.message.sent .msg-receipt').forEach(el => {
+    const msgMs = Number(el.dataset.ts || 0);
+    if (msgMs > 0 && maxRead >= msgMs) {
+      el.className = 'msg-receipt seen';
+      el.innerHTML = '<i class="fas fa-check-double"></i>';
+    } else {
+      el.className = 'msg-receipt';
+      el.innerHTML = '<i class="fas fa-check"></i>';
+    }
+  });
+}
+
+async function buildMessageElement(chatId, msgId, msg, isGroup) {
+  const isSent = msg.senderId === currentUser.uid;
+  const div = document.createElement('div');
+  div.className = `message ${isSent ? 'sent' : 'received'}`;
+  div.dataset.msgId = msgId;
+
+  const plainText = msg.text ? await decryptText(msg.text, E2EE_KEY) : '';
+  const senderDisplay = msg.senderName || currentChatData?.memberInfo?.[msg.senderId]?.displayName || 'Agent';
+
+  const senderLabel = (isGroup && !isSent)
+    ? `<span class="msg-sender">${escapeHtml(senderDisplay)}</span>`
+    : '';
+
+  let replyHtml = '';
+  if (msg.replyTo) {
+    replyHtml = `
+      <div class="msg-reply-quote">
+        <strong>${escapeHtml(msg.replyTo.senderName || 'Agent')}</strong>
+        <span>${escapeHtml(msg.replyTo.snippet || '')}</span>
+      </div>`;
+  }
+
+  let content = '';
+  if (msg.type === 'image') {
+    content = `<img class="msg-image" src="${msg.imageData}" alt="shared image" onclick="openLightbox(this.src)" />`;
+    if (plainText) content += `<p style="margin-top:8px">${escapeHtml(plainText)}</p>`;
+  } else if (msg.type === 'audio') {
+    content = `<audio class="msg-audio" controls src="${msg.audioData}"></audio>`;
+  } else {
+    content = `<p>${escapeHtml(plainText)}${msg.edited ? '<span class="msg-edited">(edited)</span>' : ''}</p>`;
+  }
+
+  const reactions = msg.reactions || {};
+  const reactionEntries = Object.entries(reactions).filter(([, users]) => Array.isArray(users) && users.length > 0);
+  const reactionsHtml = reactionEntries.length
+    ? `<div class="msg-reactions">${reactionEntries.map(([emoji, users]) => {
+        const mine = users.includes(currentUser.uid) ? 'mine' : '';
+        return `<button class="reaction-pill ${mine}" data-emoji="${emoji}">${emoji} ${users.length}</button>`;
+      }).join('')}</div>`
+    : '';
+
+  const tsMs = msg.timestamp?.toMillis ? msg.timestamp.toMillis() : 0;
+  const ttlBadge = msg.expiresAt ? `<span class="msg-ttl-badge"><i class="fas fa-hourglass-half"></i></span>` : '';
+  const receiptHtml = isSent ? `<span class="msg-receipt" data-ts="${tsMs}"><i class="fas fa-check"></i></span>` : '';
+
+  const editBtn = (isSent && msg.type === 'text') ? `<button class="msg-act-btn act-edit" title="Edit"><i class="fas fa-pen"></i></button>` : '';
+  const delBtn = isSent ? `<button class="msg-act-btn danger act-del" title="Delete"><i class="fas fa-trash"></i></button>` : '';
+
+  div.innerHTML = `
+    ${senderLabel}
+    <div class="message-bubble" data-action-toggle>${replyHtml}${content}</div>
+    ${reactionsHtml}
+    <div class="message-actions">
+      ${['❤️','😂','👍','🔥','😮'].map(em => `<button class="msg-act-btn act-react" data-emoji="${em}">${em}</button>`).join('')}
+      <button class="msg-act-btn act-reply" title="Reply"><i class="fas fa-reply"></i></button>
+      ${editBtn}
+      ${delBtn}
+    </div>
+    <div class="msg-meta-row">
+      ${ttlBadge}
+      <span class="message-time">${formatTime(msg.timestamp)}</span>
+      ${receiptHtml}
+    </div>
+  `;
+
+  div.querySelector('[data-action-toggle]').addEventListener('click', e => {
+    if (e.target.tagName === 'IMG' || e.target.tagName === 'AUDIO') return;
+    div.classList.toggle('show-actions');
+  });
+
+  div.querySelectorAll('.act-react, .reaction-pill').forEach(btn => {
+    btn.addEventListener('click', () => toggleReaction(chatId, msgId, btn.dataset.emoji, msg.reactions || {}));
+  });
+
+  div.querySelector('.act-reply')?.addEventListener('click', () => {
+    const snip = msg.type === 'image' ? '📷 Image' : msg.type === 'audio' ? '🎤 Voice note' : plainText;
+    setReplyTarget(msgId, senderDisplay, snip);
+  });
+
+  div.querySelector('.act-edit')?.addEventListener('click', async () => {
+    const updated = prompt('Edit message:', plainText);
+    if (updated === null || !updated.trim() || updated.trim() === plainText) return;
+    const stored = await encryptText(updated.trim(), E2EE_KEY);
+    await db.collection('chats').doc(chatId).collection('messages').doc(msgId).update({
+      text: stored,
+      edited: true
+    });
+  });
+
+  div.querySelector('.act-del')?.addEventListener('click', async () => {
+    if (!confirm('Delete this message for everyone?')) return;
+    await db.collection('chats').doc(chatId).collection('messages').doc(msgId).delete();
+  });
+
+  return div;
+}
+
+async function toggleReaction(chatId, msgId, emoji, currentReactions) {
+  const list = Array.isArray(currentReactions[emoji]) ? [...currentReactions[emoji]] : [];
+  const idx = list.indexOf(currentUser.uid);
+  if (idx >= 0) list.splice(idx, 1);
+  else list.push(currentUser.uid);
+  await db.collection('chats').doc(chatId).collection('messages').doc(msgId).update({
+    [`reactions.${emoji}`]: list
+  });
+}
+
+function setReplyTarget(id, senderName, snippet) {
+  replyingTo = { id, senderName, snippet: (snippet || '').slice(0, 60) };
+  $('#replySender').textContent = senderName;
+  $('#replySnippet').textContent = replyingTo.snippet;
+  $('#replyPreview').classList.remove('hidden');
+  messageInput.focus();
+}
+
+function clearReplyTarget() {
+  replyingTo = null;
+  $('#replyPreview').classList.add('hidden');
 }
 
 function scrollToBottom() {
@@ -798,9 +1116,9 @@ window.openLightbox = function(src) {
 $('#closeLightbox').addEventListener('click', () => lightbox.classList.add('hidden'));
 lightbox.addEventListener('click', e => { if (e.target === lightbox) lightbox.classList.add('hidden'); });
 
-async function sendMessage() {
+async function sendMessage(audioDataUrl = null) {
   const text = messageInput.value.trim();
-  if (!text && !pendingImage) return;
+  if (!text && !pendingImage && !audioDataUrl) return;
   if (!currentChatId) return;
 
   messageInput.value = '';
@@ -812,19 +1130,38 @@ async function sendMessage() {
     timestamp: firebase.firestore.FieldValue.serverTimestamp()
   };
 
-  if (pendingImage) {
+  if (replyingTo) {
+    msgData.replyTo = replyingTo;
+    clearReplyTarget();
+  }
+
+  if (selectedTtlSec > 0) {
+    msgData.expiresAt = Date.now() + selectedTtlSec * 1000;
+  }
+
+  const storedText = text ? await encryptText(text, E2EE_KEY) : '';
+
+  if (audioDataUrl) {
+    msgData.type = 'audio';
+    msgData.audioData = audioDataUrl;
+  } else if (pendingImage) {
     msgData.type = 'image';
     msgData.imageData = pendingImage.dataUrl;
-    msgData.text = text;
+    msgData.text = storedText;
     clearImagePreview();
   } else {
     msgData.type = 'text';
-    msgData.text = text;
+    msgData.text = storedText;
   }
 
   try {
     await db.collection('chats').doc(currentChatId).collection('messages').add(msgData);
-    const lastMsg = msgData.type === 'image' ? (text ? `📷 ${text}` : '📷 Image') : text;
+    const previewPlain = E2EE_KEY ? '🔒 Encrypted message' : text;
+    const lastMsg = msgData.type === 'audio'
+      ? '🎤 Voice note'
+      : msgData.type === 'image'
+        ? (text ? `📷 ${previewPlain}` : '📷 Image')
+        : previewPlain;
     const updateData = {
       lastMessage: currentChatData?.isGroup ? `${currentUser.displayName}: ${lastMsg}` : lastMsg,
       lastMessageTime: firebase.firestore.FieldValue.serverTimestamp(),
@@ -843,7 +1180,7 @@ async function sendMessage() {
   }
 }
 
-sendBtn.addEventListener('click', sendMessage);
+sendBtn.addEventListener('click', () => sendMessage());
 messageInput.addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
 });
@@ -1456,4 +1793,145 @@ notifToggleBtn?.addEventListener('click', async () => {
     sendDisguisedCalendarNotification(true);
   }
   updateNotifBtnUI();
+});
+
+// ──────────────────────────────────────────────
+//  PANIC LOCK (BUTTON + ESC x2 + PHONE SHAKE)
+// ──────────────────────────────────────────────
+$('#panicLockBtn')?.addEventListener('click', panicLock);
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && messengerApp.classList.contains('active')) {
+    const now = Date.now();
+    if (now - lastEscTime < 500) {
+      panicLock();
+    }
+    lastEscTime = now;
+  }
+});
+
+let lastShake = 0;
+window.addEventListener('devicemotion', e => {
+  if (!messengerApp.classList.contains('active')) return;
+  const acc = e.accelerationIncludingGravity;
+  if (!acc) return;
+  const total = Math.abs(acc.x || 0) + Math.abs(acc.y || 0) + Math.abs(acc.z || 0);
+  if (total > 42 && Date.now() - lastShake > 1500) {
+    lastShake = Date.now();
+    panicLock();
+  }
+});
+
+// ──────────────────────────────────────────────
+//  REPLY, DISAPPEARING TIMER & VOICE NOTES
+// ──────────────────────────────────────────────
+$('#cancelReply')?.addEventListener('click', clearReplyTarget);
+
+const TTL_OPTIONS = [
+  { sec: 0,    label: '',   title: 'Disappearing Timer: Off' },
+  { sec: 10,   label: '10s', title: 'Disappearing Timer: 10 seconds' },
+  { sec: 60,   label: '1m',  title: 'Disappearing Timer: 1 minute' },
+  { sec: 3600, label: '1h',  title: 'Disappearing Timer: 1 hour' }
+];
+let ttlIdx = 0;
+const ttlBtn = $('#ttlBtn');
+const ttlLabel = $('#ttlLabel');
+
+ttlBtn?.addEventListener('click', () => {
+  ttlIdx = (ttlIdx + 1) % TTL_OPTIONS.length;
+  const opt = TTL_OPTIONS[ttlIdx];
+  selectedTtlSec = opt.sec;
+  ttlLabel.textContent = opt.label;
+  ttlBtn.title = opt.title;
+  ttlBtn.classList.toggle('active', opt.sec > 0);
+  showToast(opt.title, 'info');
+});
+
+const micBtn = $('#micBtn');
+micBtn?.addEventListener('click', async () => {
+  if (!currentChatId) return;
+  if (isRecording && mediaRecorder) {
+    mediaRecorder.stop();
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    showToast('Voice recording not supported here', 'error');
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    audioChunks = [];
+    mediaRecorder = new MediaRecorder(stream);
+    mediaRecorder.ondataavailable = e => { if (e.data.size > 0) audioChunks.push(e.data); };
+    mediaRecorder.onstop = () => {
+      stream.getTracks().forEach(t => t.stop());
+      isRecording = false;
+      micBtn.classList.remove('recording');
+      const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
+      if (blob.size > 900_000) {
+        showToast('Voice note too long (keep under ~30s)', 'error');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => sendMessage(reader.result);
+      reader.readAsDataURL(blob);
+    };
+    mediaRecorder.start();
+    isRecording = true;
+    micBtn.classList.add('recording');
+    showToast('Recording… tap mic again to send', 'info');
+    setTimeout(() => { if (isRecording && mediaRecorder?.state === 'recording') mediaRecorder.stop(); }, 30000);
+  } catch (_) {
+    showToast('Microphone permission denied', 'error');
+  }
+});
+
+// ──────────────────────────────────────────────
+//  STEALTH & SECURITY SETTINGS MODAL
+// ──────────────────────────────────────────────
+const vileSettingsModal = $('#vileSettingsModal');
+
+$('#vileSettingsBtn')?.addEventListener('click', () => {
+  const s = getSecuritySettings();
+  $('#settingSecretDate').value = s.secretDate;
+  $('#settingAccessPin').value  = s.accessPin;
+  $('#settingDecoyPin').value   = s.decoyPin;
+  $('#settingE2eeKey').value    = s.e2eeKey;
+  $('#settingSoundEnabled').checked = s.soundOn;
+  vileSettingsModal.classList.remove('hidden');
+});
+
+$('#closeVileSettings')?.addEventListener('click', () => vileSettingsModal.classList.add('hidden'));
+vileSettingsModal?.addEventListener('click', e => {
+  if (e.target === vileSettingsModal) vileSettingsModal.classList.add('hidden');
+});
+
+$('#saveVileSettingsBtn')?.addEventListener('click', () => {
+  const secretDate = $('#settingSecretDate').value || '2026-11-18';
+  const accessPin  = $('#settingAccessPin').value.trim();
+  const decoyPin   = $('#settingDecoyPin').value.trim();
+  const e2eeKey    = $('#settingE2eeKey').value;
+  const soundOn    = $('#settingSoundEnabled').checked;
+
+  if (!/^\d{6}$/.test(accessPin)) {
+    showToast('Access PIN must be 6 digits', 'error');
+    return;
+  }
+  if (decoyPin && !/^\d{6}$/.test(decoyPin)) {
+    showToast('Decoy PIN must be 6 digits (or empty)', 'error');
+    return;
+  }
+  if (decoyPin && decoyPin === accessPin) {
+    showToast('Decoy PIN must differ from Access PIN', 'error');
+    return;
+  }
+
+  localStorage.setItem(SECURITY_STORAGE_KEY, JSON.stringify({
+    secretDate, accessPin, decoyPin, e2eeKey, soundOn
+  }));
+  reloadSecuritySettings();
+  vileSettingsModal.classList.add('hidden');
+  showToast('Security settings saved!', 'success');
+  if (currentChatId && currentPartner) openChat(currentChatId, currentPartner);
+  else if (currentChatId && currentChatData) openChat(currentChatId, { id: currentChatId, ...currentChatData });
 });
