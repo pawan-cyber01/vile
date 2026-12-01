@@ -66,6 +66,8 @@ let currentChatData = null;
 let chatUnsubscribe = null;
 let partnerUnsub    = null;
 let chatMetaUnsub   = null;
+let convsUnsubscribe  = null;
+let onlineUnsubscribe = null;
 let typingTimeout   = null;
 let pendingImage    = null;
 let groupDraftMembers = [];
@@ -691,7 +693,8 @@ async function decryptText(text, passphrase) {
 
 function listenOnlineUsers() {
   if (isDecoyMode) return;
-  db.collection('users').where('online', '==', true).onSnapshot(snap => {
+  if (onlineUnsubscribe) onlineUnsubscribe();
+  onlineUnsubscribe = db.collection('users').where('online', '==', true).onSnapshot(snap => {
     if (isDecoyMode) return;
     onlineUsers.innerHTML = '';
     snap.forEach(doc => {
@@ -714,8 +717,9 @@ function listenOnlineUsers() {
 
 function loadConversations() {
   if (isDecoyMode) return;
+  if (convsUnsubscribe) convsUnsubscribe();
   convsInitialized = false;
-  db.collection('chats')
+  convsUnsubscribe = db.collection('chats')
     .where('members', 'array-contains', currentUser.uid)
     .onSnapshot(snap => {
       if (isDecoyMode) return;
@@ -736,7 +740,7 @@ function loadConversations() {
             const prevMs = lastNotifiedTimes[change.doc.id] || 0;
             const unreadCount = c.unread?.[currentUser.uid] || 0;
             const isIncoming = c.lastMessageSender ? (c.lastMessageSender !== currentUser.uid) : (unreadCount > 0);
-            const isViewingThis = (currentChatId === change.doc.id) && !document.hidden && messengerApp.classList.contains('active');
+            const isViewingThis = (currentChatId === change.doc.id) && !document.hidden && document.hasFocus() && messengerApp.classList.contains('active');
 
             if (msgMs > prevMs && isIncoming) {
               lastNotifiedTimes[change.doc.id] = msgMs;
@@ -1728,6 +1732,9 @@ const notifToggleBtn = $('#notifToggleBtn');
 
 function updateNotifBtnUI() {
   if (!notifToggleBtn) return;
+  if (('Notification' in window) && Notification.permission === 'granted' && localStorage.getItem(NOTIF_STORAGE_KEY) === null) {
+    localStorage.setItem(NOTIF_STORAGE_KEY, 'on');
+  }
   const enabled = localStorage.getItem(NOTIF_STORAGE_KEY) === 'on' && ('Notification' in window) && Notification.permission === 'granted';
   notifToggleBtn.style.color = enabled ? 'var(--success)' : '';
   notifToggleBtn.title = enabled ? 'Disguised Calendar Alerts: ON' : 'Enable Disguised Calendar Alerts';
@@ -1742,25 +1749,25 @@ async function sendDisguisedCalendarNotification(isTest = false) {
   const title = saved.name || 'My Calendar';
   const icon = saved.icon192 || 'icons/icon-192.png';
   const body = CALENDAR_ALERT_MESSAGES[Math.floor(Math.random() * CALENDAR_ALERT_MESSAGES.length)];
+  const tag = 'cal-reminder-' + Date.now();
+
+  // Try direct Notification first (most reliable on Desktop), then SW showNotification (required on Android)
+  try {
+    const n = new Notification(title, { body, icon, tag });
+    n.onclick = () => { window.focus(); n.close(); };
+    return;
+  } catch (_) {}
 
   try {
-    if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+    if ('serviceWorker' in navigator) {
       const reg = await navigator.serviceWorker.ready;
       if (reg && reg.showNotification) {
-        await reg.showNotification(title, {
-          body,
-          icon,
-          badge: icon,
-          tag: 'cal-reminder-' + Date.now(),
-          renotify: true
-        });
-        return;
+        const opts = { body, icon, tag, renotify: true };
+        if (!icon.startsWith('data:')) opts.badge = icon;
+        await reg.showNotification(title, opts);
       }
     }
-    new Notification(title, { body, icon });
-  } catch (_) {
-    try { new Notification(title, { body, icon }); } catch (__) {}
-  }
+  } catch (_) {}
 }
 
 notifToggleBtn?.addEventListener('click', async () => {
