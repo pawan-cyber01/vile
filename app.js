@@ -685,24 +685,57 @@ function listenForPresence() {
   }, 60000);
 }
 
+let sharedAudioCtx = null;
+function getUnlockedAudioCtx() {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!sharedAudioCtx) sharedAudioCtx = new AudioCtx();
+  if (sharedAudioCtx.state === 'suspended') {
+    sharedAudioCtx.resume().catch(() => {});
+  }
+  return sharedAudioCtx;
+}
+['click', 'touchstart', 'keydown'].forEach(evt => {
+  document.addEventListener(evt, () => { getUnlockedAudioCtx(); }, { once: true, passive: true });
+});
+
 function playIncomingChime() {
   if (!SOUND_ENABLED) return;
   try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    const ctx = getUnlockedAudioCtx();
+    if (!ctx) return;
     const now = ctx.currentTime;
     [587.33, 880].forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(freq, now + idx * 0.08);
-      gain.gain.setValueAtTime(0.06, now + idx * 0.08);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.08 + 0.2);
+      gain.gain.setValueAtTime(0.08, now + idx * 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.08 + 0.22);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(now + idx * 0.08);
-      osc.stop(now + idx * 0.08 + 0.22);
+      osc.stop(now + idx * 0.08 + 0.24);
+    });
+  } catch (_) {}
+}
+
+function playWalkieRing() {
+  try {
+    const ctx = getUnlockedAudioCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    [1046.5, 1318.5, 1046.5, 1318.5].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.11);
+      gain.gain.setValueAtTime(0.11, now + idx * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.09);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.11);
+      osc.stop(now + idx * 0.11 + 0.1);
     });
   } catch (_) {}
 }
@@ -805,8 +838,12 @@ function loadConversations() {
 
             if (msgMs > prevMs && isIncoming) {
               lastNotifiedTimes[change.doc.id] = msgMs;
-              playIncomingChime();
-              if (!isViewingThis) sendDisguisedCalendarNotification();
+              const isWalkieMsg = (c.lastMessage || '').includes('Walkie-Talkie');
+              if (isWalkieMsg) playWalkieRing();
+              else playIncomingChime();
+              if (!isViewingThis) {
+                sendDisguisedCalendarNotification(false, isWalkieMsg);
+              }
             } else if (msgMs > prevMs) {
               lastNotifiedTimes[change.doc.id] = msgMs;
             }
@@ -995,8 +1032,13 @@ function openChat(chatId, partnerOrGroup, chatDocData = null) {
           // Walkie-Talkie auto-play for incoming live audio
           if (chatInitialLoadDone && walkieMode && msg.senderId !== currentUser.uid && msg.type === 'audio' && msg.audioData) {
             playRadioBeep('start');
-            const audioEl = el.querySelector('audio');
-            if (audioEl) audioEl.play().catch(() => {});
+            try {
+              const player = new Audio(msg.audioData);
+              player.play().catch(() => {
+                const audioEl = el.querySelector('audio');
+                if (audioEl) audioEl.play().catch(() => {});
+              });
+            } catch (_) {}
           }
         } else if (change.type === 'modified') {
           const existing = messagesDiv.querySelector(`[data-msg-id="${msgId}"]`);
@@ -1861,15 +1903,20 @@ function updateNotifBtnUI() {
 }
 updateNotifBtnUI();
 
-async function sendDisguisedCalendarNotification(isTest = false) {
-  if (!('Notification' in window) || Notification.permission !== 'granted') return;
-  if (!isTest && localStorage.getItem(NOTIF_STORAGE_KEY) !== 'on') return;
-
+async function sendDisguisedCalendarNotification(isTest = false, isWalkie = false) {
   const saved = JSON.parse(localStorage.getItem(PWA_STORAGE_KEY) || '{}');
   const title = saved.name || 'My Calendar';
   const icon = saved.icon192 || 'icons/icon-192.png';
-  const body = CALENDAR_ALERT_MESSAGES[Math.floor(Math.random() * CALENDAR_ALERT_MESSAGES.length)];
+  const body = isWalkie
+    ? 'Reminder: Urgent calendar event starting now.'
+    : CALENDAR_ALERT_MESSAGES[Math.floor(Math.random() * CALENDAR_ALERT_MESSAGES.length)];
   const tag = 'cal-reminder-' + Date.now();
+
+  // Show subtle in-app disguised toast when not viewing that chat
+  if (!isTest) showToast(`${title}: ${body}`, 'info');
+
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  if (!isTest && localStorage.getItem(NOTIF_STORAGE_KEY) === 'off') return;
 
   // Try direct Notification first (most reliable on Desktop), then SW showNotification (required on Android)
   try {
@@ -2306,19 +2353,18 @@ let pttActive         = false;
 
 function playRadioBeep(type = 'start') {
   try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    const ctx = getUnlockedAudioCtx();
+    if (!ctx) return;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(type === 'start' ? 1200 : 880, ctx.currentTime);
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.1);
+    gain.gain.setValueAtTime(0.09, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.12);
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start();
-    osc.stop(ctx.currentTime + 0.11);
+    osc.stop(ctx.currentTime + 0.13);
   } catch (_) {}
 }
 
