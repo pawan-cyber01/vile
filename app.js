@@ -7,6 +7,15 @@
 // ──────────────────────────────────────────────
 const SECURITY_STORAGE_KEY = 'vile_security_settings';
 const CAL_EVENTS_KEY       = 'vile_calendar_events';
+const STARRED_STORAGE_KEY  = 'vile_starred_messages';
+
+const VILE_THEMES = {
+  purple:  { accent: '#7c3aed', light: '#a78bfa', hover: '#6d28d9', glow: 'rgba(124, 58, 237, 0.3)' },
+  matrix:  { accent: '#059669', light: '#34d399', hover: '#047857', glow: 'rgba(16, 185, 129, 0.3)' },
+  crimson: { accent: '#dc2626', light: '#f87171', hover: '#b91c1c', glow: 'rgba(220, 38, 38, 0.3)' },
+  ocean:   { accent: '#0284c7', light: '#38bdf8', hover: '#0369a1', glow: 'rgba(2, 132, 199, 0.3)' },
+  amber:   { accent: '#d97706', light: '#fbbf24', hover: '#b45309', glow: 'rgba(217, 119, 6, 0.3)' }
+};
 
 function getSecuritySettings() {
   try {
@@ -16,10 +25,12 @@ function getSecuritySettings() {
       accessPin:  raw.accessPin  || '012424',
       decoyPin:   raw.decoyPin   || '',
       e2eeKey:    raw.e2eeKey    || '',
-      soundOn:    raw.soundOn !== undefined ? raw.soundOn : true
+      soundOn:    raw.soundOn !== undefined ? raw.soundOn : true,
+      theme:      raw.theme || 'purple',
+      autoLock:   Number(raw.autoLock || 0)
     };
   } catch (_) {
-    return { secretDate: '2026-11-18', accessPin: '012424', decoyPin: '', e2eeKey: '', soundOn: true };
+    return { secretDate: '2026-11-18', accessPin: '012424', decoyPin: '', e2eeKey: '', soundOn: true, theme: 'purple', autoLock: 0 };
   }
 }
 
@@ -29,6 +40,19 @@ let ACCESS_PIN    = secSettings.accessPin;
 let DECOY_PIN     = secSettings.decoyPin;
 let E2EE_KEY      = secSettings.e2eeKey;
 let SOUND_ENABLED = secSettings.soundOn;
+let VILE_THEME    = secSettings.theme;
+let AUTO_LOCK_SEC = secSettings.autoLock;
+
+function applyVileTheme(themeKey) {
+  const t = VILE_THEMES[themeKey] || VILE_THEMES.purple;
+  const r = document.documentElement.style;
+  r.setProperty('--accent', t.accent);
+  r.setProperty('--accent-light', t.light);
+  r.setProperty('--accent-hover', t.hover);
+  r.setProperty('--accent-glow', t.glow);
+  r.setProperty('--border-focus', t.glow);
+}
+applyVileTheme(VILE_THEME);
 
 function reloadSecuritySettings() {
   secSettings = getSecuritySettings();
@@ -37,6 +61,9 @@ function reloadSecuritySettings() {
   DECOY_PIN     = secSettings.decoyPin;
   E2EE_KEY      = secSettings.e2eeKey;
   SOUND_ENABLED = secSettings.soundOn;
+  VILE_THEME    = secSettings.theme;
+  AUTO_LOCK_SEC = secSettings.autoLock;
+  applyVileTheme(VILE_THEME);
 }
 
 // ──────────────────────────────────────────────
@@ -856,6 +883,7 @@ function openChat(chatId, partnerOrGroup, chatDocData = null) {
       const data = doc.data();
       currentChatData = data;
       updateReadReceipts();
+      renderPinnedBanner(data.pinnedMessage);
       const typingUsers = Object.entries(data.typing || {})
         .filter(([uid, val]) => val && uid !== currentUser.uid)
         .map(([uid]) => data.memberInfo?.[uid]?.displayName || 'Someone');
@@ -880,6 +908,7 @@ function openChat(chatId, partnerOrGroup, chatDocData = null) {
       if (doc.exists) {
         currentChatData = doc.data();
         updateReadReceipts();
+        renderPinnedBanner(doc.data().pinnedMessage);
         if (doc.data().typing?.[partnerOrGroup.uid]) {
           chatPartnerStatus.textContent = 'typing…';
           chatPartnerStatus.className = 'status-text typing';
@@ -887,6 +916,10 @@ function openChat(chatId, partnerOrGroup, chatDocData = null) {
       }
     });
   }
+
+  renderPinnedBanner(currentChatData?.pinnedMessage);
+  $('#chatSearchBar')?.classList.add('hidden');
+  if ($('#chatSearchInput')) $('#chatSearchInput').value = '';
 
   messagesDiv.innerHTML = '';
   let lastDate = '';
@@ -1037,6 +1070,10 @@ async function buildMessageElement(chatId, msgId, msg, isGroup) {
     <div class="message-actions">
       ${['❤️','😂','👍','🔥','😮'].map(em => `<button class="msg-act-btn act-react" data-emoji="${em}">${em}</button>`).join('')}
       <button class="msg-act-btn act-reply" title="Reply"><i class="fas fa-reply"></i></button>
+      ${msg.type === 'text' ? '<button class="msg-act-btn act-copy" title="Copy"><i class="fas fa-copy"></i></button>' : ''}
+      <button class="msg-act-btn act-pin" title="Pin"><i class="fas fa-thumbtack"></i></button>
+      <button class="msg-act-btn act-star" title="Star"><i class="fas fa-star"></i></button>
+      <button class="msg-act-btn act-fwd" title="Forward"><i class="fas fa-share"></i></button>
       ${editBtn}
       ${delBtn}
     </div>
@@ -1048,17 +1085,57 @@ async function buildMessageElement(chatId, msgId, msg, isGroup) {
   `;
 
   div.querySelector('[data-action-toggle]').addEventListener('click', e => {
+    if (e.target.closest('.msg-reply-quote') && msg.replyTo?.id) {
+      jumpToMessage(msg.replyTo.id);
+      return;
+    }
     if (e.target.tagName === 'IMG' || e.target.tagName === 'AUDIO') return;
     div.classList.toggle('show-actions');
   });
+
+  // Swipe right to reply on touch devices
+  let touchStartX = 0;
+  div.addEventListener('touchstart', e => { touchStartX = e.touches[0].clientX; }, { passive: true });
+  div.addEventListener('touchend', e => {
+    const dx = e.changedTouches[0].clientX - touchStartX;
+    if (dx > 60) {
+      const snip = msg.type === 'image' ? '📷 Image' : msg.type === 'audio' ? '🎤 Voice note' : plainText;
+      setReplyTarget(msgId, senderDisplay, snip);
+    }
+  }, { passive: true });
 
   div.querySelectorAll('.act-react, .reaction-pill').forEach(btn => {
     btn.addEventListener('click', () => toggleReaction(chatId, msgId, btn.dataset.emoji, msg.reactions || {}));
   });
 
+  const msgSnippet = msg.type === 'image' ? '📷 Image' : msg.type === 'audio' ? '🎤 Voice note' : plainText;
+
   div.querySelector('.act-reply')?.addEventListener('click', () => {
-    const snip = msg.type === 'image' ? '📷 Image' : msg.type === 'audio' ? '🎤 Voice note' : plainText;
-    setReplyTarget(msgId, senderDisplay, snip);
+    setReplyTarget(msgId, senderDisplay, msgSnippet);
+  });
+
+  div.querySelector('.act-copy')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(plainText);
+      showToast('Copied to clipboard', 'success');
+    } catch (_) {
+      showToast('Copy failed', 'error');
+    }
+  });
+
+  div.querySelector('.act-pin')?.addEventListener('click', async () => {
+    await db.collection('chats').doc(chatId).update({
+      pinnedMessage: { id: msgId, senderName: senderDisplay, snippet: msgSnippet.slice(0, 80) }
+    });
+    showToast('Message pinned', 'success');
+  });
+
+  div.querySelector('.act-star')?.addEventListener('click', () => {
+    starMessage(msgId, senderDisplay, msgSnippet);
+  });
+
+  div.querySelector('.act-fwd')?.addEventListener('click', () => {
+    openForwardModal(msg, plainText);
   });
 
   div.querySelector('.act-edit')?.addEventListener('click', async () => {
@@ -1904,6 +1981,8 @@ $('#vileSettingsBtn')?.addEventListener('click', () => {
   $('#settingAccessPin').value  = s.accessPin;
   $('#settingDecoyPin').value   = s.decoyPin;
   $('#settingE2eeKey').value    = s.e2eeKey;
+  $('#settingTheme').value      = s.theme;
+  $('#settingAutoLock').value   = String(s.autoLock || 0);
   $('#settingSoundEnabled').checked = s.soundOn;
   vileSettingsModal.classList.remove('hidden');
 });
@@ -1918,6 +1997,8 @@ $('#saveVileSettingsBtn')?.addEventListener('click', () => {
   const accessPin  = $('#settingAccessPin').value.trim();
   const decoyPin   = $('#settingDecoyPin').value.trim();
   const e2eeKey    = $('#settingE2eeKey').value;
+  const theme      = $('#settingTheme').value || 'purple';
+  const autoLock   = Number($('#settingAutoLock').value || 0);
   const soundOn    = $('#settingSoundEnabled').checked;
 
   if (!/^\d{6}$/.test(accessPin)) {
@@ -1934,11 +2015,192 @@ $('#saveVileSettingsBtn')?.addEventListener('click', () => {
   }
 
   localStorage.setItem(SECURITY_STORAGE_KEY, JSON.stringify({
-    secretDate, accessPin, decoyPin, e2eeKey, soundOn
+    secretDate, accessPin, decoyPin, e2eeKey, soundOn, theme, autoLock
   }));
   reloadSecuritySettings();
+  resetAutoLockTimer();
   vileSettingsModal.classList.add('hidden');
   showToast('Security settings saved!', 'success');
   if (currentChatId && currentPartner) openChat(currentChatId, currentPartner);
   else if (currentChatId && currentChatData) openChat(currentChatId, { id: currentChatId, ...currentChatData });
+});
+
+// ──────────────────────────────────────────────
+//  JUMP, PINNED BANNER, IN-CHAT SEARCH, FORWARD, STAR, AUTO-LOCK
+// ──────────────────────────────────────────────
+function jumpToMessage(msgId) {
+  const el = messagesDiv.querySelector(`[data-msg-id="${msgId}"]`);
+  if (!el) { showToast('Original message not in view', 'info'); return; }
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  el.classList.add('msg-highlight');
+  setTimeout(() => el.classList.remove('msg-highlight'), 1800);
+}
+
+function renderPinnedBanner(pinned) {
+  const banner = $('#pinnedBanner');
+  if (!banner) return;
+  if (!pinned || !pinned.snippet) {
+    banner.classList.add('hidden');
+    return;
+  }
+  $('#pinnedBannerText').textContent = `${pinned.senderName || 'Agent'}: ${pinned.snippet}`;
+  banner.classList.remove('hidden');
+  banner.onclick = e => {
+    if (e.target.closest('#unpinBtn')) return;
+    jumpToMessage(pinned.id);
+  };
+}
+
+$('#unpinBtn')?.addEventListener('click', async e => {
+  e.stopPropagation();
+  if (!currentChatId) return;
+  await db.collection('chats').doc(currentChatId).update({ pinnedMessage: null });
+  showToast('Unpinned', 'info');
+});
+
+// In-chat search
+$('#chatSearchBtn')?.addEventListener('click', () => {
+  const bar = $('#chatSearchBar');
+  bar.classList.toggle('hidden');
+  if (!bar.classList.contains('hidden')) $('#chatSearchInput').focus();
+  else {
+    $('#chatSearchInput').value = '';
+    $('#chatSearchCount').textContent = '';
+    messagesDiv.querySelectorAll('.message').forEach(m => m.style.display = '');
+  }
+});
+
+$('#closeChatSearch')?.addEventListener('click', () => {
+  $('#chatSearchBar').classList.add('hidden');
+  $('#chatSearchInput').value = '';
+  $('#chatSearchCount').textContent = '';
+  messagesDiv.querySelectorAll('.message').forEach(m => m.style.display = '');
+});
+
+$('#chatSearchInput')?.addEventListener('input', e => {
+  const q = e.target.value.trim().toLowerCase();
+  let matches = 0;
+  messagesDiv.querySelectorAll('.message').forEach(m => {
+    const txt = m.querySelector('.message-bubble')?.textContent.toLowerCase() || '';
+    const hit = !q || txt.includes(q);
+    m.style.display = hit ? '' : 'none';
+    if (q && hit) matches++;
+  });
+  $('#chatSearchCount').textContent = q ? `${matches} found` : '';
+});
+
+// Starred messages
+function getStarredMessages() {
+  try { return JSON.parse(localStorage.getItem(STARRED_STORAGE_KEY) || '[]'); }
+  catch (_) { return []; }
+}
+
+function starMessage(id, senderName, snippet) {
+  const list = getStarredMessages();
+  if (list.some(item => item.id === id)) {
+    showToast('Already starred', 'info');
+    return;
+  }
+  list.unshift({ id, senderName, snippet, savedAt: Date.now() });
+  localStorage.setItem(STARRED_STORAGE_KEY, JSON.stringify(list.slice(0, 50)));
+  showToast('Message starred ⭐', 'success');
+}
+
+$('#starredBtn')?.addEventListener('click', () => {
+  const list = getStarredMessages();
+  const ul = $('#starredList');
+  ul.innerHTML = '';
+  if (!list.length) {
+    ul.innerHTML = '<li style="color:var(--text-muted);font-size:13px;text-align:center;padding:16px">No starred messages yet</li>';
+  } else {
+    list.forEach(item => {
+      const li = document.createElement('li');
+      li.className = 'starred-item';
+      li.innerHTML = `
+        <div class="starred-item-head">
+          <strong>${escapeHtml(item.senderName)}</strong>
+          <button class="msg-act-btn danger" title="Remove"><i class="fas fa-trash"></i></button>
+        </div>
+        <div class="starred-item-body">${escapeHtml(item.snippet)}</div>
+      `;
+      li.querySelector('button').addEventListener('click', () => {
+        const next = getStarredMessages().filter(x => x.id !== item.id);
+        localStorage.setItem(STARRED_STORAGE_KEY, JSON.stringify(next));
+        li.remove();
+      });
+      ul.appendChild(li);
+    });
+  }
+  $('#starredModal').classList.remove('hidden');
+});
+
+$('#closeStarredModal')?.addEventListener('click', () => $('#starredModal').classList.add('hidden'));
+$('#starredModal')?.addEventListener('click', e => { if (e.target === $('#starredModal')) $('#starredModal').classList.add('hidden'); });
+
+// Forward message
+let forwardPayload = null;
+async function openForwardModal(msg, plainText) {
+  if (!currentUser) return;
+  forwardPayload = { msg, plainText };
+  const ul = $('#forwardChatList');
+  ul.innerHTML = '<li style="color:var(--text-muted);font-size:13px;text-align:center">Loading chats…</li>';
+  $('#forwardModal').classList.remove('hidden');
+
+  const snap = await db.collection('chats').where('members', 'array-contains', currentUser.uid).get();
+  ul.innerHTML = '';
+  snap.forEach(doc => {
+    const c = doc.data();
+    const isGroup = !!c.isGroup;
+    const pid = isGroup ? null : c.members.find(m => m !== currentUser.uid);
+    const title = isGroup ? (c.groupName || 'Personal Group') : (c.memberInfo?.[pid]?.displayName || 'Agent');
+    const li = document.createElement('li');
+    li.className = 'forward-item';
+    li.innerHTML = `<span>${escapeHtml(title)}</span><button class="btn-sm">Send</button>`;
+    li.querySelector('button').addEventListener('click', async () => {
+      const fwdData = {
+        senderId: currentUser.uid,
+        senderName: currentUser.displayName,
+        timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+        type: msg.type || 'text'
+      };
+      if (msg.type === 'image') {
+        fwdData.imageData = msg.imageData;
+        fwdData.text = plainText ? await encryptText(plainText, E2EE_KEY) : '';
+      } else if (msg.type === 'audio') {
+        fwdData.audioData = msg.audioData;
+      } else {
+        fwdData.text = await encryptText(plainText, E2EE_KEY);
+      }
+      await db.collection('chats').doc(doc.id).collection('messages').add(fwdData);
+      const preview = msg.type === 'image' ? '📷 Image' : msg.type === 'audio' ? '🎤 Voice note' : (E2EE_KEY ? '🔒 Encrypted message' : plainText);
+      const upd = {
+        lastMessage: isGroup ? `${currentUser.displayName}: ${preview}` : preview,
+        lastMessageTime: firebase.firestore.FieldValue.serverTimestamp(),
+        lastMessageSender: currentUser.uid
+      };
+      (c.members || []).forEach(uid => {
+        if (uid !== currentUser.uid) upd[`unread.${uid}`] = firebase.firestore.FieldValue.increment(1);
+      });
+      await db.collection('chats').doc(doc.id).update(upd);
+      $('#forwardModal').classList.add('hidden');
+      showToast(`Forwarded to ${title}`, 'success');
+    });
+    ul.appendChild(li);
+  });
+}
+
+$('#closeForwardModal')?.addEventListener('click', () => $('#forwardModal').classList.add('hidden'));
+$('#forwardModal')?.addEventListener('click', e => { if (e.target === $('#forwardModal')) $('#forwardModal').classList.add('hidden'); });
+
+// Auto-lock on idle
+let idleTimer = null;
+function resetAutoLockTimer() {
+  clearTimeout(idleTimer);
+  if (!AUTO_LOCK_SEC || !messengerApp.classList.contains('active')) return;
+  idleTimer = setTimeout(() => {
+    if (messengerApp.classList.contains('active')) panicLock();
+  }, AUTO_LOCK_SEC * 1000);
+}
+['mousemove', 'keydown', 'touchstart', 'click'].forEach(evt => {
+  document.addEventListener(evt, resetAutoLockTimer, { passive: true });
 });
