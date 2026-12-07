@@ -335,10 +335,24 @@
               </div>
             </div>
             <div class="chat-actions">
+              <button id="walkieToggleBtn" class="icon-btn" title="Walkie-Talkie Mode"><i class="fas fa-walkie-talkie"></i></button>
               <button id="chatSearchBtn" class="icon-btn" title="Search Messages"><i class="fas fa-magnifying-glass"></i></button>
               <button id="panicLockBtn" class="icon-btn" title="Panic Lock (Esc x2)"><i class="fas fa-lock"></i></button>
               <button id="clearChatBtn" class="icon-btn" title="Clear Chat"><i class="fas fa-broom"></i></button>
             </div>
+          </div>
+          <div id="walkieBar" class="walkie-bar hidden">
+            <div class="walkie-info">
+              <span class="walkie-led" id="walkieLed"></span>
+              <div>
+                <strong>WALKIE-TALKIE</strong>
+                <span id="walkieStatus">Hold button or Space to talk</span>
+              </div>
+            </div>
+            <button id="pttBtn" type="button" class="ptt-btn">
+              <i class="fas fa-tower-broadcast"></i>
+              <span>HOLD TO TALK</span>
+            </button>
           </div>
           <div id="chatSearchBar" class="chat-search-bar hidden">
             <i class="fas fa-magnifying-glass"></i>
@@ -493,6 +507,22 @@
               <input type="checkbox" id="settingSoundEnabled" checked />
               <span>Play subtle chime on incoming messages</span>
             </label>
+            <label class="setting-toggle">
+              <input type="checkbox" id="settingBlurOnBlur" checked />
+              <span>Privacy blur when window loses focus</span>
+            </label>
+            <label class="setting-toggle">
+              <input type="checkbox" id="settingLockOnHide" />
+              <span>Auto-lock immediately when switching tabs/apps</span>
+            </label>
+            <label class="setting-toggle">
+              <input type="checkbox" id="settingWipeOnFail" />
+              <span>Self-destruct local data after 5 failed PINs</span>
+            </label>
+            <label class="setting-toggle">
+              <input type="checkbox" id="settingBlockCopy" />
+              <span>Anti-copy mode (disable selection &amp; right-click)</span>
+            </label>
             <button id="saveVileSettingsBtn" class="btn-primary" style="width:100%;margin-top:8px;">
               <span>Save Security Settings</span><i class="fas fa-check"></i>
             </button>
@@ -532,6 +562,12 @@
         <button id="closeLightbox" class="icon-btn lightbox-close"><i class="fas fa-xmark"></i></button>
         <img id="lightboxImg" src="" alt="full image" />
       </div>
+    </div>
+
+    <!-- Privacy Blur Shield -->
+    <div id="privacyShield" class="privacy-shield hidden">
+      <i class="fas fa-shield-halved"></i>
+      <span>Privacy Shield Active</span>
     </div>
   </div>
 

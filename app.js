@@ -27,10 +27,14 @@ function getSecuritySettings() {
       e2eeKey:    raw.e2eeKey    || '',
       soundOn:    raw.soundOn !== undefined ? raw.soundOn : true,
       theme:      raw.theme || 'purple',
-      autoLock:   Number(raw.autoLock || 0)
+      autoLock:   Number(raw.autoLock || 0),
+      blurOnBlur: raw.blurOnBlur !== undefined ? raw.blurOnBlur : true,
+      lockOnHide: !!raw.lockOnHide,
+      wipeOnFail: !!raw.wipeOnFail,
+      blockCopy:  !!raw.blockCopy
     };
   } catch (_) {
-    return { secretDate: '2026-11-18', accessPin: '012424', decoyPin: '', e2eeKey: '', soundOn: true, theme: 'purple', autoLock: 0 };
+    return { secretDate: '2026-11-18', accessPin: '012424', decoyPin: '', e2eeKey: '', soundOn: true, theme: 'purple', autoLock: 0, blurOnBlur: true, lockOnHide: false, wipeOnFail: false, blockCopy: false };
   }
 }
 
@@ -42,6 +46,12 @@ let E2EE_KEY      = secSettings.e2eeKey;
 let SOUND_ENABLED = secSettings.soundOn;
 let VILE_THEME    = secSettings.theme;
 let AUTO_LOCK_SEC = secSettings.autoLock;
+let BLUR_ON_BLUR  = secSettings.blurOnBlur;
+let LOCK_ON_HIDE  = secSettings.lockOnHide;
+let WIPE_ON_FAIL  = secSettings.wipeOnFail;
+let BLOCK_COPY    = secSettings.blockCopy;
+let failedPinAttempts = 0;
+let walkieMode        = false;
 
 function applyVileTheme(themeKey) {
   const t = VILE_THEMES[themeKey] || VILE_THEMES.purple;
@@ -54,6 +64,12 @@ function applyVileTheme(themeKey) {
 }
 applyVileTheme(VILE_THEME);
 
+function applyAntiCopyMode() {
+  const appEl = $('#messengerApp');
+  if (appEl) appEl.classList.toggle('anti-copy', BLOCK_COPY);
+}
+applyAntiCopyMode();
+
 function reloadSecuritySettings() {
   secSettings = getSecuritySettings();
   [SECRET_YEAR, SECRET_MONTH, SECRET_DAY] = secSettings.secretDate.split('-').map((n, i) => i === 1 ? Number(n) - 1 : Number(n));
@@ -63,7 +79,12 @@ function reloadSecuritySettings() {
   SOUND_ENABLED = secSettings.soundOn;
   VILE_THEME    = secSettings.theme;
   AUTO_LOCK_SEC = secSettings.autoLock;
+  BLUR_ON_BLUR  = secSettings.blurOnBlur;
+  LOCK_ON_HIDE  = secSettings.lockOnHide;
+  WIPE_ON_FAIL  = secSettings.wipeOnFail;
+  BLOCK_COPY    = secSettings.blockCopy;
   applyVileTheme(VILE_THEME);
+  applyAntiCopyMode();
 }
 
 // ──────────────────────────────────────────────
@@ -320,6 +341,7 @@ function updatePinDots() {
 function verifyPin() {
   if (enteredPin === ACCESS_PIN) {
     enteredPin = "";
+    failedPinAttempts = 0;
     isDecoyMode = false;
     showLayer(messengerApp);
     if (currentUser) {
@@ -328,6 +350,7 @@ function verifyPin() {
     }
   } else if (DECOY_PIN && enteredPin === DECOY_PIN) {
     enteredPin = "";
+    failedPinAttempts = 0;
     isDecoyMode = true;
     chatList.innerHTML = '';
     onlineUsers.innerHTML = '<li style="padding:8px 12px;font-size:12px;color:var(--text-muted)">No agents online</li>';
@@ -335,7 +358,18 @@ function verifyPin() {
     emptyState.style.display = '';
     showLayer(messengerApp);
   } else {
-    $('#pinError').textContent = 'Incorrect PIN';
+    failedPinAttempts++;
+    if (WIPE_ON_FAIL && failedPinAttempts >= 5) {
+      localStorage.clear();
+      auth.signOut().catch(() => {});
+      failedPinAttempts = 0;
+      enteredPin = "";
+      reloadSecuritySettings();
+      renderCalendar();
+      showLayer(calendarApp);
+      return;
+    }
+    $('#pinError').textContent = WIPE_ON_FAIL ? `Incorrect PIN (${5 - failedPinAttempts} left)` : 'Incorrect PIN';
     $('#pinDots').classList.add('shake');
     setTimeout(() => {
       $('#pinDots').classList.remove('shake');
@@ -923,6 +957,7 @@ function openChat(chatId, partnerOrGroup, chatDocData = null) {
 
   messagesDiv.innerHTML = '';
   let lastDate = '';
+  let chatInitialLoadDone = false;
   chatUnsubscribe = db.collection('chats').doc(chatId)
     .collection('messages').orderBy('timestamp', 'asc')
     .onSnapshot(async snap => {
@@ -956,6 +991,13 @@ function openChat(chatId, partnerOrGroup, chatDocData = null) {
           const el = await buildMessageElement(chatId, msgId, msg, isGroup);
           messagesDiv.appendChild(el);
           scheduleExpiry(chatId, msgId, msg.expiresAt, el);
+
+          // Walkie-Talkie auto-play for incoming live audio
+          if (chatInitialLoadDone && walkieMode && msg.senderId !== currentUser.uid && msg.type === 'audio' && msg.audioData) {
+            playRadioBeep('start');
+            const audioEl = el.querySelector('audio');
+            if (audioEl) audioEl.play().catch(() => {});
+          }
         } else if (change.type === 'modified') {
           const existing = messagesDiv.querySelector(`[data-msg-id="${msgId}"]`);
           if (existing) {
@@ -965,6 +1007,7 @@ function openChat(chatId, partnerOrGroup, chatDocData = null) {
           }
         }
       }
+      chatInitialLoadDone = true;
       updateReadReceipts();
       scrollToBottom();
       if (snap.docChanges().length > 0 && !document.hidden && messengerApp.classList.contains('active')) {
@@ -1984,6 +2027,10 @@ $('#vileSettingsBtn')?.addEventListener('click', () => {
   $('#settingTheme').value      = s.theme;
   $('#settingAutoLock').value   = String(s.autoLock || 0);
   $('#settingSoundEnabled').checked = s.soundOn;
+  $('#settingBlurOnBlur').checked   = s.blurOnBlur;
+  $('#settingLockOnHide').checked   = s.lockOnHide;
+  $('#settingWipeOnFail').checked   = s.wipeOnFail;
+  $('#settingBlockCopy').checked    = s.blockCopy;
   vileSettingsModal.classList.remove('hidden');
 });
 
@@ -2000,6 +2047,10 @@ $('#saveVileSettingsBtn')?.addEventListener('click', () => {
   const theme      = $('#settingTheme').value || 'purple';
   const autoLock   = Number($('#settingAutoLock').value || 0);
   const soundOn    = $('#settingSoundEnabled').checked;
+  const blurOnBlur = $('#settingBlurOnBlur').checked;
+  const lockOnHide = $('#settingLockOnHide').checked;
+  const wipeOnFail = $('#settingWipeOnFail').checked;
+  const blockCopy  = $('#settingBlockCopy').checked;
 
   if (!/^\d{6}$/.test(accessPin)) {
     showToast('Access PIN must be 6 digits', 'error');
@@ -2015,7 +2066,8 @@ $('#saveVileSettingsBtn')?.addEventListener('click', () => {
   }
 
   localStorage.setItem(SECURITY_STORAGE_KEY, JSON.stringify({
-    secretDate, accessPin, decoyPin, e2eeKey, soundOn, theme, autoLock
+    secretDate, accessPin, decoyPin, e2eeKey, soundOn, theme, autoLock,
+    blurOnBlur, lockOnHide, wipeOnFail, blockCopy
   }));
   reloadSecuritySettings();
   resetAutoLockTimer();
@@ -2203,4 +2255,162 @@ function resetAutoLockTimer() {
 }
 ['mousemove', 'keydown', 'touchstart', 'click'].forEach(evt => {
   document.addEventListener(evt, resetAutoLockTimer, { passive: true });
+});
+
+// ──────────────────────────────────────────────
+//  PRIVACY SHIELD, LOCK ON HIDE & ANTI-COPY
+// ──────────────────────────────────────────────
+const privacyShield = $('#privacyShield');
+function showPrivacyBlur(show) {
+  if (!BLUR_ON_BLUR || !messengerApp.classList.contains('active')) {
+    messengerApp.classList.remove('blurred');
+    privacyShield?.classList.add('hidden');
+    return;
+  }
+  messengerApp.classList.toggle('blurred', show);
+  privacyShield?.classList.toggle('hidden', !show);
+}
+
+window.addEventListener('blur', () => showPrivacyBlur(true));
+window.addEventListener('focus', () => showPrivacyBlur(false));
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if (LOCK_ON_HIDE && messengerApp.classList.contains('active')) panicLock();
+    else showPrivacyBlur(true);
+  } else {
+    showPrivacyBlur(false);
+  }
+});
+
+messengerApp.addEventListener('contextmenu', e => {
+  if (BLOCK_COPY) e.preventDefault();
+});
+document.addEventListener('keyup', e => {
+  if (e.key === 'PrintScreen' && messengerApp.classList.contains('active')) {
+    showToast('Screenshot detected — stay discreet', 'error');
+  }
+});
+
+// ──────────────────────────────────────────────
+//  WALKIE-TALKIE (PUSH-TO-TALK)
+// ──────────────────────────────────────────────
+const walkieToggleBtn = $('#walkieToggleBtn');
+const walkieBar       = $('#walkieBar');
+const walkieLed       = $('#walkieLed');
+const walkieStatus    = $('#walkieStatus');
+const pttBtn          = $('#pttBtn');
+let pttRecorder       = null;
+let pttChunks         = [];
+let pttStream         = null;
+let pttActive         = false;
+
+function playRadioBeep(type = 'start') {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(type === 'start' ? 1200 : 880, ctx.currentTime);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.1);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.11);
+  } catch (_) {}
+}
+
+walkieToggleBtn?.addEventListener('click', () => {
+  walkieMode = !walkieMode;
+  walkieBar?.classList.toggle('hidden', !walkieMode);
+  walkieToggleBtn.style.color = walkieMode ? 'var(--neon-green)' : '';
+  showToast(walkieMode ? 'Walkie-Talkie ON (auto-plays incoming audio)' : 'Walkie-Talkie OFF', 'info');
+});
+
+async function startPtt() {
+  if (pttActive || !currentChatId || !walkieMode) return;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    showToast('Microphone not supported', 'error');
+    return;
+  }
+  try {
+    pttStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    pttChunks = [];
+    pttRecorder = new MediaRecorder(pttStream);
+    pttRecorder.ondataavailable = e => { if (e.data.size > 0) pttChunks.push(e.data); };
+    pttRecorder.onstop = () => {
+      pttStream?.getTracks().forEach(t => t.stop());
+      pttStream = null;
+      const blob = new Blob(pttChunks, { type: pttRecorder.mimeType || 'audio/webm' });
+      if (blob.size < 800 || blob.size > 900_000) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        if (!currentChatId || !currentUser) return;
+        const msgData = {
+          senderId: currentUser.uid,
+          senderName: currentUser.displayName,
+          timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+          type: 'audio',
+          audioData: reader.result,
+          isWalkie: true
+        };
+        if (selectedTtlSec > 0) msgData.expiresAt = Date.now() + selectedTtlSec * 1000;
+        await db.collection('chats').doc(currentChatId).collection('messages').add(msgData);
+        const upd = {
+          lastMessage: currentChatData?.isGroup ? `${currentUser.displayName}: 📻 Walkie-Talkie` : '📻 Walkie-Talkie',
+          lastMessageTime: firebase.firestore.FieldValue.serverTimestamp(),
+          lastMessageSender: currentUser.uid
+        };
+        (currentChatData?.members || (currentPartner ? [currentUser.uid, currentPartner.uid] : [])).forEach(uid => {
+          if (uid !== currentUser.uid) upd[`unread.${uid}`] = firebase.firestore.FieldValue.increment(1);
+        });
+        await db.collection('chats').doc(currentChatId).update(upd);
+      };
+      reader.readAsDataURL(blob);
+    };
+    pttActive = true;
+    pttBtn?.classList.add('transmitting');
+    walkieLed?.classList.add('tx');
+    if (walkieStatus) walkieStatus.textContent = 'Transmitting live…';
+    playRadioBeep('start');
+    pttRecorder.start();
+  } catch (_) {
+    showToast('Microphone permission denied', 'error');
+  }
+}
+
+function stopPtt() {
+  if (!pttActive) return;
+  pttActive = false;
+  pttBtn?.classList.remove('transmitting');
+  walkieLed?.classList.remove('tx');
+  if (walkieStatus) walkieStatus.textContent = 'Hold button or Space to talk';
+  playRadioBeep('end');
+  if (pttRecorder && pttRecorder.state === 'recording') {
+    pttRecorder.stop();
+  }
+}
+
+pttBtn?.addEventListener('mousedown', startPtt);
+pttBtn?.addEventListener('touchstart', e => { e.preventDefault(); startPtt(); }, { passive: false });
+window.addEventListener('mouseup', stopPtt);
+window.addEventListener('touchend', stopPtt);
+window.addEventListener('touchcancel', stopPtt);
+
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' && walkieMode && currentChatId && !e.repeat) {
+    const tag = document.activeElement?.tagName;
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+      e.preventDefault();
+      startPtt();
+    }
+  }
+});
+document.addEventListener('keyup', e => {
+  if (e.code === 'Space' && pttActive) {
+    e.preventDefault();
+    stopPtt();
+  }
 });
