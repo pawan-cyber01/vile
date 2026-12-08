@@ -1,4 +1,4 @@
-const CACHE_NAME = 'my-calendar-v1';
+const CACHE_NAME = 'my-calendar-v2';
 const ASSETS = [
   './',
   './index.html',
@@ -28,8 +28,17 @@ self.addEventListener('fetch', event => {
   if (event.request.url.includes('firebase') || event.request.url.includes('googleapis')) {
     return;
   }
+  // Network-first so deployed updates show up immediately, with cache fallback offline
   event.respondWith(
-    caches.match(event.request).then(res => res || fetch(event.request))
+    fetch(event.request)
+      .then(res => {
+        if (res && res.status === 200 && event.request.method === 'GET') {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
+        }
+        return res;
+      })
+      .catch(() => caches.match(event.request))
   );
 });
 
