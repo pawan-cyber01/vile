@@ -2,6 +2,9 @@
    MY CALENDAR & VILE SECRET MESSENGER — APPLICATION
    ═══════════════════════════════════════════════════════ */
 
+const $  = s => document.querySelector(s);
+const $$ = s => document.querySelectorAll(s);
+
 // ──────────────────────────────────────────────
 //  SECRET TRIGGER & SECURITY CONFIG
 // ──────────────────────────────────────────────
@@ -133,9 +136,6 @@ const _nowInit = new Date();
 let calYear  = _nowInit.getFullYear();
 let calMonth = _nowInit.getMonth();
 let enteredPin = "";
-
-const $  = s => document.querySelector(s);
-const $$ = s => document.querySelectorAll(s);
 
 // Layers
 const calendarApp  = $('#calendarApp');
