@@ -129,8 +129,9 @@ let audioChunks     = [];
 let isRecording     = false;
 let lastEscTime     = 0;
 
-let calYear  = 2026;
-let calMonth = 10; // November 2026
+const _nowInit = new Date();
+let calYear  = _nowInit.getFullYear();
+let calMonth = _nowInit.getMonth();
 let enteredPin = "";
 
 const $  = s => document.querySelector(s);
@@ -236,6 +237,35 @@ function renderCalendar() {
   }
 
   renderMiniCalendar();
+  renderUpcomingSidebar();
+}
+
+function renderUpcomingSidebar() {
+  const container = $('.cal-upcoming');
+  if (!container) return;
+
+  const base = new Date();
+  const sampleOffsets = [
+    { offset: 1, title: 'Team Standup',        time: '10:00 AM', color: '#4285f4' },
+    { offset: 2, title: 'Dentist Appointment', time: '2:30 PM',  color: '#34a853' },
+    { offset: 4, title: 'Project Deadline',    time: '11:59 PM', color: '#ea4335' },
+    { offset: 5, title: 'Dinner with Alex',    time: '7:00 PM',  color: '#fbbc04' }
+  ];
+
+  const items = sampleOffsets.map(s => {
+    const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + s.offset);
+    const label = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+    return `
+      <div class="upcoming-event">
+        <div class="event-dot" style="background:${s.color}"></div>
+        <div>
+          <strong>${s.title}</strong>
+          <span>${label} · ${s.time}</span>
+        </div>
+      </div>`;
+  }).join('');
+
+  container.innerHTML = `<h3>Upcoming</h3>${items}`;
 }
 
 function renderMiniCalendar() {
